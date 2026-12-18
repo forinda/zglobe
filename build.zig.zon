@@ -1,0 +1,7 @@
+.{
+    .name = .zglobe,
+    .version = "0.0.1",
+    .minimum_zig_version = "0.17.0",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "LICENSE", "README.md" },
+    .fingerprint = 0x68017c0df8d84f0f,
+}
