@@ -24,6 +24,20 @@ because the framework's shape removes the places they come from.
 
 The proof is a benchmark app (see Examples) under fuzzing and a load test, run in CI with leak detection on.
 
+## Code layout
+
+Every module has the same shape, so a file stays small enough to read in one sitting:
+
+```
+src/http.zig            facade: re-exports the module's public names, nothing else
+src/http/request.zig    one concern per file
+src/http/response.zig
+tests/http_test.zig     the module's tests, importing `zglobe` as an app would
+```
+
+A module that is one concern (today `server.zig`) stays a single file until it isn't. Tests never live in `src/`:
+they use only the public API, which keeps that API honest.
+
 ## Layers
 
 Lower layers never import higher ones. A user can stop at any layer: the core alone is a small HTTP framework.
