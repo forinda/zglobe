@@ -208,7 +208,11 @@ test "max_connections closes connections past it on accept" {
     held.close(io);
     var tries: usize = 0;
     while (true) : (tries += 1) {
-        const got = try exchange(s, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &out);
+        // Still full, the connection is closed with the request unread: a reset.
+        const got = exchange(s, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &out) catch |err| switch (err) {
+            error.ReadFailed => "",
+            else => return err,
+        };
         if (got.len > 0) break try testing.expectStringStartsWith(got, "HTTP/1.1 200 OK");
         if (tries == 100) return error.SlotNeverFreed;
         try io.sleep(.fromMilliseconds(10), .awake);

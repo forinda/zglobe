@@ -24,6 +24,14 @@ pub const Request = http.Request;
 pub const Response = http.Response;
 pub const String = schema.String;
 pub const Int = schema.Int;
+pub const Float = schema.Float;
+pub const Email = schema.Email;
+pub const Url = schema.Url;
+pub const Uuid = schema.Uuid;
+pub const Enum = schema.Enum;
+pub const OneOf = schema.OneOf;
+pub const List = schema.List;
+pub const Rule = schema.Rule;
 
 test {
     @import("std").testing.refAllDecls(@This());

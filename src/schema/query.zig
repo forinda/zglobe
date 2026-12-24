@@ -6,8 +6,8 @@ const Result = @import("parse.zig").Result;
 const FieldError = validate_.FieldError;
 
 /// Parse `limit=10&after=2` into `T`, a struct whose fields are integers,
-/// bools, enums, strings, rule types (`Int`, `String`), or optionals of
-/// those. Keys and values are percent-decoded and `+` is a space.
+/// floats, bools, enums, strings, rule types (`Int`, `String`, `Email`...;
+/// not `List`), or optionals of those. Keys and values are percent-decoded and `+` is a space.
 ///
 /// A field without a default is required; an optional one defaults to null.
 /// Unknown keys are ignored (cache busters, tracking). A key given twice is
@@ -59,6 +59,7 @@ pub fn parseQuery(comptime T: type, arena: std.mem.Allocator, query: []const u8)
 }
 
 fn parseValue(comptime F: type, text: []const u8) ?F {
+    if (@typeInfo(F) == .@"struct" and @hasDecl(F, "parseText")) return F.parseText(text);
     if (@typeInfo(F) == .@"struct" and @hasDecl(F, "zg_rules"))
         return .{ .value = parseValue(@FieldType(F, "value"), text) orelse return null };
     return switch (@typeInfo(F)) {
@@ -66,6 +67,7 @@ fn parseValue(comptime F: type, text: []const u8) ?F {
         // coerce to a present value of null and read as "absent".
         .optional => |o| @as(F, parseValue(o.child, text) orelse return null),
         .int => if (text.len == 0) null else std.fmt.parseInt(F, text, 10) catch null,
+        .float => if (text.len == 0) null else std.fmt.parseFloat(F, text) catch null,
         .bool => if (std.mem.eql(u8, text, "true") or std.mem.eql(u8, text, "1"))
             true
         else if (std.mem.eql(u8, text, "false") or std.mem.eql(u8, text, "0"))
@@ -76,8 +78,8 @@ fn parseValue(comptime F: type, text: []const u8) ?F {
         .pointer => if (F == []const u8)
             (if (std.unicode.utf8ValidateSlice(text)) text else null)
         else
-            @compileError("a query field is an integer, bool, enum, []const u8, a rule type or an optional of one"),
-        else => @compileError("a query field is an integer, bool, enum, []const u8, a rule type or an optional of one"),
+            @compileError("a query field is an integer, float, bool, enum, []const u8, a rule type or an optional of one"),
+        else => @compileError("a query field is an integer, float, bool, enum, []const u8, a rule type or an optional of one"),
     };
 }
 
