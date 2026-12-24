@@ -1,10 +1,20 @@
-//! Z Globe: a Laravel-style web framework for Zig. Nothing is built yet:
-//! the plan is in README.md. This module is where it will grow, one
-//! small piece at a time.
+//! Z Globe: a web framework for Zig that makes APIs easy to build. The plan is in README.md
+//! and docs/modules.md. Built so far: the HTTP parser, the router and schemas.
 
 /// The framework's version.
 pub const version = "0.0.1";
 
-test "the module builds" {
-    try @import("std").testing.expectEqualStrings("0.0.1", version);
+pub const http = @import("http.zig");
+pub const router = @import("router.zig");
+pub const schema = @import("schema.zig");
+
+pub const Context = router.Context;
+pub const Router = router.Router;
+pub const Request = http.Request;
+pub const Response = http.Response;
+pub const String = schema.String;
+pub const Int = schema.Int;
+
+test {
+    @import("std").testing.refAllDecls(@This());
 }
