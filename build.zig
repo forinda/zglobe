@@ -12,10 +12,14 @@ pub fn build(b: *std.Build) void {
     });
 
     const test_step = b.step("test", "Run the tests");
+    // Compiles everything `test` runs without running it: `zig build check
+    // -Dtarget=aarch64-macos` checks another OS from Linux.
+    const check_step = b.step("check", "Compile the tests and examples");
 
     // Compile checks inside the module.
     const unit = b.addTest(.{ .root_module = mod });
     test_step.dependOn(&b.addRunArtifact(unit).step);
+    check_step.dependOn(&unit.step);
 
     // The test suite in tests/, importing `zglobe` as an app would.
     const suite = b.addTest(.{ .root_module = b.createModule(.{
@@ -25,6 +29,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "zglobe", .module = mod }},
     }) });
     test_step.dependOn(&b.addRunArtifact(suite).step);
+    check_step.dependOn(&suite.step);
 
     // Examples: `zig build hello`, `zig build json-api`. The test step builds
     // them too, so they never rot.
@@ -41,5 +46,6 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(exe);
         b.step(name, b.fmt("Run examples/{s}", .{name})).dependOn(&b.addRunArtifact(exe).step);
         test_step.dependOn(&exe.step);
+        check_step.dependOn(&exe.step);
     }
 }
