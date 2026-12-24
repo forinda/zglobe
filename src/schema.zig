@@ -115,12 +115,19 @@ fn checkValue(
     if (comptime !hasRules(T)) return;
     switch (@typeInfo(T)) {
         .optional => |o| if (value) |v| try checkValue(o.child, arena, errors, path, v),
-        .pointer => |p| for (value, 0..) |item, i|
-            try checkValue(p.child, arena, errors, try std.fmt.allocPrint(arena, "{s}[{d}]", .{ path, i }), item),
+        .pointer => |p| switch (p.size) {
+            .one => try checkValue(p.child, arena, errors, path, value.*),
+            .slice => for (value, 0..) |item, i|
+                try checkValue(p.child, arena, errors, try std.fmt.allocPrint(arena, "{s}[{d}]", .{ path, i }), item),
+            else => unreachable, // hasRules refuses these at compile time
+        },
         .array => |a| for (value, 0..) |item, i|
             try checkValue(a.child, arena, errors, try std.fmt.allocPrint(arena, "{s}[{d}]", .{ path, i }), item),
         .@"struct" => |s| if (@hasDecl(T, "zg_rules")) {
             if (value.check()) |message| try errors.append(arena, .{ .field = path, .message = message });
+        } else if (comptime isJsonMap(T)) {
+            var it = value.map.iterator();
+            while (it.next()) |e| try checkValue(MapValue(T), arena, errors, try std.fmt.allocPrint(arena, "{s}.{s}", .{ path, e.key_ptr.* }), e.value_ptr.*);
         } else inline for (s.field_names, s.field_types) |name, F| {
             const sub = if (path.len == 0) name else try std.fmt.allocPrint(arena, "{s}.{s}", .{ path, name });
             try checkValue(F, arena, errors, sub, @field(value, name));
@@ -129,13 +136,17 @@ fn checkValue(
     }
 }
 
-/// Whether a value of `T` can hold a rule anywhere inside it.
+/// Whether a value of `T` can hold a rule anywhere inside it. Fails closed:
+/// a rule somewhere `validate` cannot reach is a compile error, never skipped.
 fn hasRules(comptime T: type) bool {
     return switch (@typeInfo(T)) {
         .optional => |o| hasRules(o.child),
-        .pointer => |p| p.size == .slice and hasRules(p.child),
+        .pointer => |p| switch (p.size) {
+            .one, .slice => hasRules(p.child),
+            .many, .c => if (hasRules(p.child)) @compileError("schema rules behind a many-item pointer cannot be checked: " ++ @typeName(T)) else false,
+        },
         .array => |a| hasRules(a.child),
-        .@"struct" => |s| @hasDecl(T, "zg_rules") or for (s.field_types) |F| {
+        .@"struct" => |s| if (@hasDecl(T, "zg_rules")) true else if (isJsonMap(T)) hasRules(MapValue(T)) else for (s.field_types) |F| {
             if (hasRules(F)) break true;
         } else false,
         .@"union" => |u| for (u.field_types) |F| {
@@ -143,6 +154,15 @@ fn hasRules(comptime T: type) bool {
         } else false,
         else => false,
     };
+}
+
+/// `std.json.ArrayHashMap(V)`: an object with arbitrary keys.
+fn isJsonMap(comptime T: type) bool {
+    return @hasField(T, "map") and @hasDecl(@FieldType(T, "map"), "values") and T == std.json.ArrayHashMap(MapValue(T));
+}
+
+fn MapValue(comptime T: type) type {
+    return @typeInfo(@typeInfo(@TypeOf(@FieldType(T, "map").values)).@"fn".return_type.?).pointer.child;
 }
 
 // Tests
@@ -210,6 +230,30 @@ test "checks rules in optionals, nested structs and slices" {
         .{ .field = "subtitle", .message = "is too long" },
         .{ .field = "author.name", .message = "is too short" },
         .{ .field = "tags[1]", .message = "is too short" },
+    };
+    try testing.expectEqual(expected.len, r.invalid.len);
+    for (expected, r.invalid) |e, got| {
+        try testing.expectEqualStrings(e.field, got.field);
+        try testing.expectEqualStrings(e.message, got.message);
+    }
+}
+
+test "checks rules behind single pointers and in maps" {
+    const Name = String(.{ .min = 2 });
+    const Doc = struct {
+        owner: *const Name,
+        editor: ?*const Name = null,
+        labels: std.json.ArrayHashMap(Name) = .{},
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const r = try parse(Doc, arena.allocator(),
+        \\{"owner":"A","editor":"B","labels":{"en":"ok","fr":"x"}}
+    );
+    const expected = [_]FieldError{
+        .{ .field = "owner", .message = "is too short" },
+        .{ .field = "editor", .message = "is too short" },
+        .{ .field = "labels.fr", .message = "is too short" },
     };
     try testing.expectEqual(expected.len, r.invalid.len);
     for (expected, r.invalid) |e, got| {
