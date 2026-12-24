@@ -52,7 +52,7 @@ pub fn Client(comptime App: type) type {
                     .method = method,
                     .path = if (q) |i| target[0..i] else target,
                     .query = if (q) |i| target[i + 1 ..] else "",
-                    .headers = try arena.dupe(http.Header, options.headers),
+                    .headers = try copyHeaders(arena, options.headers),
                     .content_length = options.body.len,
                     .keep_alive = true,
                     .body = try arena.dupe(u8, options.body),
@@ -83,4 +83,12 @@ pub fn Client(comptime App: type) type {
             return c.request(.PATCH, target, .{ .body = body });
         }
     };
+}
+
+/// The headers and their bytes in `arena`, so a response that echoes one
+/// (`X-Request-Id`, a CORS origin) stays valid after the caller's are gone.
+fn copyHeaders(arena: std.mem.Allocator, headers: []const http.Header) ![]const http.Header {
+    const out = try arena.alloc(http.Header, headers.len);
+    for (out, headers) |*o, h| o.* = .{ .name = try arena.dupe(u8, h.name), .value = try arena.dupe(u8, h.value) };
+    return out;
 }

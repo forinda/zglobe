@@ -101,6 +101,36 @@ test "a header value cannot split the response" {
     try testing.expectEqual(0, w.buffered().len);
 }
 
+test "extra headers are written after the others and checked" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    var res: Response = .{ .status = .no_content };
+    try res.addHeader(arena.allocator(), "X-Request-Id", "abc");
+    try res.addHeader(arena.allocator(), "Vary", "Origin");
+    res.close = true;
+    try res.write(.GET, &w);
+    try testing.expectEqualStrings("HTTP/1.1 204 No Content\r\nX-Request-Id: abc\r\nVary: Origin\r\nConnection: close\r\n\r\n", w.buffered());
+
+    // A bad name or value, or a header the server owns, is refused before anything is written.
+    for ([_][2][]const u8{
+        .{ "X-A", "b\r\nSet-Cookie: x=1" },
+        .{ "X A", "b" },
+        .{ "X-A:", "b" },
+        .{ "", "b" },
+        .{ "Content-Length", "0" },
+        .{ "transfer-encoding", "chunked" },
+        .{ "Connection", "keep-alive" },
+        .{ "Content-Type", "text/html" },
+    }) |h| {
+        w = .fixed(&buf);
+        const bad: Response = .{ .headers = &.{.{ .name = h[0], .value = h[1] }} };
+        try testing.expectError(error.InvalidHeaderValue, bad.write(.GET, &w));
+        try testing.expectEqual(0, w.buffered().len);
+    }
+}
+
 fn fuzzParse(_: void, smith: *testing.Smith) anyerror!void {
     var buf: [4096]u8 = undefined;
     const input = buf[0..smith.slice(&buf)];

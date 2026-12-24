@@ -1,5 +1,6 @@
 //! A typed CRUD API over notes, kept in memory until the database module
-//! exists. Shows app state, typed bodies and queries, who owns which memory,
+//! exists. Shows app state, typed bodies and queries,
+//! a group with CORS, errors as problem answers, who owns which memory,
 //! and how an app tests itself (at the end).
 //!
 //!     zig build json-api               # http://127.0.0.1:8080 (PORT to change)
@@ -12,9 +13,14 @@
 //!     curl localhost:8080/notes/1
 //!     curl -X PUT -d '{"title":"Buy oat milk","done":true}' localhost:8080/notes/1
 //!     curl -i -X DELETE localhost:8080/notes/1
+//!     curl -i -X OPTIONS -H 'Origin: http://localhost:5173' \
+//!          -H 'Access-Control-Request-Method: POST' localhost:8080/notes   # CORS preflight
 
 const std = @import("std");
 const zg = @import("zglobe");
+
+// A handler that returns `error.NotFound` answers 404 as a problem:
+// `{"type":"about:blank","title":"Not Found","status":404}`.
 
 /// What a client sends. Every rule is checked before a handler sees it.
 const NoteInput = struct {
@@ -80,14 +86,6 @@ fn sizeOf(in: NoteInput) usize {
     return in.title.value.len + in.body.value.len;
 }
 
-fn full(ctx: *zg.Context) !zg.Response {
-    return ctx.jsonStatus(.insufficient_storage, .{ .error_message = "the store is full" });
-}
-
-fn notFound(ctx: *zg.Context) !zg.Response {
-    return ctx.jsonStatus(.not_found, .{ .error_message = "no such note" });
-}
-
 /// `?limit=N&after=ID`, checked before `list` runs: a bad value is a 400
 /// with field errors.
 const Page = struct {
@@ -127,7 +125,7 @@ fn show(ctx: *zg.Context, p: struct { id: u64 }) !zg.Response {
         defer store.mutex.unlock(ctx.io);
         const n = store.notes.get(p.id) orelse break :blk null;
         break :blk try copy(ctx.arena, n);
-    } orelse return notFound(ctx);
+    } orelse return error.NotFound;
     return ctx.json(note);
 }
 
@@ -148,7 +146,7 @@ fn create(ctx: *zg.Context, body: zg.Body(NoteInput)) !zg.Response {
         try store.notes.put(store.gpa, owned.id, owned); // the last step that can fail
         store.next_id += 1;
         break :blk out;
-    } orelse return full(ctx);
+    } orelse return error.InsufficientStorage;
 
     var res = try ctx.jsonStatus(.created, note);
     res.location = try std.fmt.allocPrint(ctx.arena, "/notes/{d}", .{note.id});
@@ -172,8 +170,8 @@ fn replace(ctx: *zg.Context, p: struct { id: u64 }, body: zg.Body(NoteInput)) !z
     };
     return switch (outcome) {
         .ok => |note| ctx.json(note),
-        .missing => notFound(ctx),
-        .full => full(ctx),
+        .missing => error.NotFound,
+        .full => error.InsufficientStorage,
     };
 }
 
@@ -181,18 +179,24 @@ fn remove(ctx: *zg.Context, p: struct { id: u64 }) !zg.Response {
     const store = try ctx.state(Store);
     try store.mutex.lock(ctx.io);
     defer store.mutex.unlock(ctx.io);
-    const gone = store.notes.fetchOrderedRemove(p.id) orelse return notFound(ctx);
+    const gone = store.notes.fetchOrderedRemove(p.id) orelse return error.NotFound;
     store.free(gone.value);
     return .{ .status = .no_content };
 }
 
+/// A browser app on this origin may call the API; any other origin is refused.
+const Cors = zg.cors(.{ .origins = &.{"http://localhost:5173"} });
+
+/// `/health` on its own; the notes API in a group with CORS.
 const App = zg.Router(.{
     .{ .GET, "/health", zg.health },
-    .{ .GET, "/notes", list },
-    .{ .POST, "/notes", create },
-    .{ .GET, "/notes/:id", show },
-    .{ .PUT, "/notes/:id", replace },
-    .{ .DELETE, "/notes/:id", remove },
+    zg.group("/notes", .{ .middleware = &.{Cors} }, .{
+        .{ .GET, "/", list },
+        .{ .POST, "/", create },
+        .{ .GET, "/:id", show },
+        .{ .PUT, "/:id", replace },
+        .{ .DELETE, "/:id", remove },
+    }),
 });
 
 pub fn main(init: std.process.Init) !void {
@@ -252,7 +256,7 @@ test "a bad body is 422 with field errors" {
 
     const res = try client.post("/notes", "{\"title\":\"\"}");
     try testing.expectEqual(.unprocessable_entity, res.status);
-    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"title\",\"message\":\"is too short\"}]}", res.body);
+    try testing.expectEqualStrings("{\"type\":\"about:blank\",\"title\":\"Unprocessable Entity\",\"status\":422,\"errors\":[{\"field\":\"title\",\"message\":\"is too short\"}]}", res.body);
     try testing.expectEqual(.unprocessable_entity, (try client.post("/notes", "not json")).status);
     try testing.expectEqual(0, store.notes.count());
 }
@@ -275,5 +279,23 @@ test "the list pages with limit and after; bad values are 400" {
     for ([_][]const u8{ "/notes?limit=0", "/notes?limit=101", "/notes?limit=x", "/notes?after=-1", "/notes?limit=1&limit=2" }) |target|
         try testing.expectEqual(.bad_request, (try client.get(target)).status);
     const bad = try client.get("/notes?limit=0&after=x");
-    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"after\",\"message\":\"has a value of the wrong type\"}]}", bad.body);
+    try testing.expectEqualStrings("{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"errors\":[{\"field\":\"after\",\"message\":\"has a value of the wrong type\"}]}", bad.body);
+}
+
+test "the notes API answers a CORS preflight for its own front end only" {
+    var store: Store = .{ .gpa = testing.allocator };
+    defer store.deinit();
+    var client = testClient(&store);
+    defer client.deinit();
+
+    for ([_]struct { []const u8, bool }{ .{ "http://localhost:5173", true }, .{ "https://evil.com", false } }) |case| {
+        const res = try client.request(.OPTIONS, "/notes", .{ .headers = &.{
+            .{ .name = "Origin", .value = case[0] },
+            .{ .name = "Access-Control-Request-Method", .value = "POST" },
+        } });
+        try testing.expectEqual(.no_content, res.status);
+        var allowed = false;
+        for (res.headers) |h| allowed = allowed or std.mem.eql(u8, h.name, "Access-Control-Allow-Origin");
+        try testing.expectEqual(case[1], allowed);
+    }
 }

@@ -80,13 +80,14 @@ test "serves keep-alive, pipelined requests, bodies and HEAD" {
     defer stopTest(s, &future);
 
     var out: [2048]u8 = undefined;
-    const got = try exchange(s, "GET / HTTP/1.1\r\nHost: x\r\n\r\n" ++
-        "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nping" ++
-        "HEAD / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &out);
+    // Each request names its id, so the answer's `X-Request-Id` is known.
+    const got = try exchange(s, "GET / HTTP/1.1\r\nHost: x\r\nX-Request-Id: a\r\n\r\n" ++
+        "POST /echo HTTP/1.1\r\nHost: x\r\nX-Request-Id: b\r\nContent-Length: 4\r\n\r\nping" ++
+        "HEAD / HTTP/1.1\r\nHost: x\r\nX-Request-Id: c\r\nConnection: close\r\n\r\n", &out);
     try testing.expectEqualStrings(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\n\r\nhello" ++
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 8\r\n\r\ngot ping" ++
-            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\nX-Request-Id: a\r\n\r\nhello" ++
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 8\r\nX-Request-Id: b\r\n\r\ngot ping" ++
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\nX-Request-Id: c\r\nConnection: close\r\n\r\n",
         got,
     );
 }
@@ -198,13 +199,13 @@ test "shutdown lets a request in flight finish, closes it, then run returns" {
     errdefer future.cancel(io) catch {};
 
     var out: [512]u8 = undefined;
-    var call = try io.concurrent(exchange, .{ s, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n", &out });
+    var call = try io.concurrent(exchange, .{ s, "GET /slow HTTP/1.1\r\nHost: x\r\nX-Request-Id: s\r\n\r\n", &out });
     errdefer _ = call.cancel(io) catch {};
     try waitBusy(s, 1);
     s.shutdown();
 
     try testing.expectEqualStrings(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow",
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 4\r\nX-Request-Id: s\r\nConnection: close\r\n\r\nslow",
         try call.await(io),
     );
     try future.await(io);
@@ -221,11 +222,11 @@ test "an idle keep-alive connection does not hold up shutdown" {
     defer stream.close(io);
     var send: [256]u8 = undefined;
     var w = stream.writer(io, &send);
-    try w.interface.writeAll("GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+    try w.interface.writeAll("GET / HTTP/1.1\r\nHost: x\r\nX-Request-Id: i\r\n\r\n");
     try w.interface.flush();
     var recv: [256]u8 = undefined;
     var r = stream.reader(io, &recv);
-    const response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\n\r\nhello";
+    const response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\nX-Request-Id: i\r\n\r\nhello";
     var got: [response.len]u8 = undefined;
     try r.interface.readSliceAll(&got);
     try testing.expectEqualStrings(response, &got);

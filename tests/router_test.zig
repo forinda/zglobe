@@ -22,6 +22,9 @@ const App = Router(.{
     .{ .GET, "/users/:name/:id", showUser },
 });
 
+const not_found = "{\"type\":\"about:blank\",\"title\":\"Not Found\",\"status\":404}";
+const not_allowed = "{\"type\":\"about:blank\",\"title\":\"Method Not Allowed\",\"status\":405}";
+
 fn expectRoute(method: http.Method, path: []const u8, status: http.Status, body: []const u8) !void {
     var client: zg.testing.Client(App) = .init(testing.allocator, testing.io, .{});
     defer client.deinit();
@@ -37,18 +40,18 @@ test "dispatches with typed params" {
 }
 
 test "bad params and unknown paths are 404, wrong method is 405" {
-    try expectRoute(.GET, "/posts/abc", .not_found, "");
-    try expectRoute(.GET, "/posts/-1", .not_found, "");
-    try expectRoute(.GET, "/posts/99999999999999999999", .not_found, "");
-    try expectRoute(.GET, "/posts/", .not_found, "");
-    try expectRoute(.GET, "/posts/1/extra", .not_found, "");
-    try expectRoute(.GET, "/nope", .not_found, "");
-    try expectRoute(.GET, "/users/..%2Fetc/1", .not_found, "");
-    try expectRoute(.GET, "/users/a%5Cb/1", .not_found, "");
-    try expectRoute(.GET, "/users/%2E%2E/1", .not_found, "");
-    try expectRoute(.GET, "/users/a%00/1", .not_found, "");
-    try expectRoute(.GET, "/users/%FF/1", .not_found, "");
-    try expectRoute(.POST, "/posts/1", .method_not_allowed, "");
+    try expectRoute(.GET, "/posts/abc", .not_found, not_found);
+    try expectRoute(.GET, "/posts/-1", .not_found, not_found);
+    try expectRoute(.GET, "/posts/99999999999999999999", .not_found, not_found);
+    try expectRoute(.GET, "/posts/", .not_found, not_found);
+    try expectRoute(.GET, "/posts/1/extra", .not_found, not_found);
+    try expectRoute(.GET, "/nope", .not_found, not_found);
+    try expectRoute(.GET, "/users/..%2Fetc/1", .not_found, not_found);
+    try expectRoute(.GET, "/users/a%5Cb/1", .not_found, not_found);
+    try expectRoute(.GET, "/users/%2E%2E/1", .not_found, not_found);
+    try expectRoute(.GET, "/users/a%00/1", .not_found, not_found);
+    try expectRoute(.GET, "/users/%FF/1", .not_found, not_found);
+    try expectRoute(.POST, "/posts/1", .method_not_allowed, not_allowed);
 }
 
 const Multi = Router(.{
@@ -131,12 +134,12 @@ test "a bad body is 422 and a bad query 400, before the handler runs" {
 
     const body = try client.post("/items/7", "{\"title\":\"\"}");
     try testing.expectEqual(http.Status.unprocessable_entity, body.status);
-    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"title\",\"message\":\"is too short\"}]}", body.body);
+    try testing.expectEqualStrings("{\"type\":\"about:blank\",\"title\":\"Unprocessable Entity\",\"status\":422,\"errors\":[{\"field\":\"title\",\"message\":\"is too short\"}]}", body.body);
     try testing.expectEqual(http.Status.unprocessable_entity, (try client.post("/items/7", "")).status);
 
     const query = try client.post("/items/7?limit=99", "{\"title\":\"hat\"}");
     try testing.expectEqual(http.Status.bad_request, query.status);
-    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"limit\",\"message\":\"is too large\"}]}", query.body);
+    try testing.expectEqualStrings("{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"errors\":[{\"field\":\"limit\",\"message\":\"is too large\"}]}", query.body);
 
     // The path is matched first: a bad id is still a 404.
     try testing.expectEqual(http.Status.not_found, (try client.post("/items/x", "{\"title\":\"hat\"}")).status);

@@ -1,5 +1,6 @@
 //! Z Globe: a web framework for Zig that makes APIs easy to build. The plan is in README.md
-//! and docs/modules.md. Built so far: the HTTP parser and server, the router, schemas and an in-process test client.
+//! and docs/modules.md. Built so far: the HTTP parser and server, the router
+//! with groups and middleware, schemas and an in-process test client.
 
 /// The framework's version.
 pub const version = "0.0.1";
@@ -16,6 +17,8 @@ pub const health = router.health;
 pub const Router = router.Router;
 pub const Body = router.Body;
 pub const Query = router.Query;
+pub const group = router.group;
+pub const cors = router.cors;
 pub const Server = server.Server;
 pub const Request = http.Request;
 pub const Response = http.Response;

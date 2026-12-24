@@ -199,7 +199,7 @@ pub fn Server(comptime App: type) type {
                 var out: Io.Writer.Allocating = .init(arena.allocator());
                 response.write(request.method, &out.writer) catch |err| switch (err) {
                     error.InvalidHeaderValue => {
-                        log.warn("{s} {s}: response header has a control byte", .{ @tagName(request.method), request.path });
+                        log.warn("{s} {s}: a response header is invalid", .{ @tagName(request.method), request.path });
                         return s.reject(stream, .internal_server_error);
                     },
                     error.WriteFailed => return error.OutOfMemory, // an allocating writer fails only on OOM

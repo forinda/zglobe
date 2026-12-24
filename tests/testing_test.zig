@@ -46,6 +46,17 @@ test "requests reach handlers with state, query, headers and body" {
     try testing.expectEqualStrings("PATCH z", (try client.patch("/echo", "z")).body);
 }
 
+test "responses outlive the caller's header bytes" {
+    var counter: Counter = .{};
+    var client: zg.testing.Client(App) = .init(testing.allocator, testing.io, .{ .state = .of(&counter) });
+    defer client.deinit();
+
+    var id = "abc".*;
+    const res = try client.request(.GET, "/hit", .{ .headers = &.{.{ .name = "X-Request-Id", .value = &id }} });
+    id = "xyz".*;
+    try testing.expectEqualStrings("abc", res.header("X-Request-Id").?);
+}
+
 test "errors are 500, HEAD and 204 have no body, as from the server" {
     var counter: Counter = .{};
     var client: zg.testing.Client(App) = .init(testing.allocator, testing.io, .{ .state = .of(&counter) });
