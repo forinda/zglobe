@@ -17,9 +17,12 @@ pub fn Router(comptime routes: anytype) type {
 
     return struct {
         /// `dispatch`, with a handler's error answered as a 500 and logged.
-        /// The server and `zg.testing` both answer through this.
-        pub fn handle(ctx: *Context) http.Response {
+        /// `error.Canceled` (the server shutting down) is passed on instead:
+        /// a canceled request gets no answer. The server and `zg.testing`
+        /// both answer through this.
+        pub fn handle(ctx: *Context) error{Canceled}!http.Response {
             return dispatch(ctx) catch |err| {
+                if (@as(anyerror, err) == error.Canceled) return error.Canceled;
                 log.warn("{s} {s}: {t}", .{ @tagName(ctx.request.method), ctx.request.path, err });
                 return .{ .status = .internal_server_error, .body = "Internal Server Error" };
             };

@@ -3,6 +3,7 @@
 //! and how an app tests itself (at the end).
 //!
 //!     zig build json-api               # http://127.0.0.1:8080 (PORT to change)
+//!                                      # Ctrl-C stops it gracefully; Debug reports any leak
 //!
 //!     curl localhost:8080/health
 //!     curl -i -d '{"title":"Buy milk"}' localhost:8080/notes

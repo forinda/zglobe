@@ -58,7 +58,7 @@ pub fn Client(comptime App: type) type {
                     .body = try arena.dupe(u8, options.body),
                 },
             };
-            var res = App.handle(&ctx);
+            var res = try App.handle(&ctx);
             if (method == .HEAD or res.status == .no_content) res.body = "";
             return res;
         }
