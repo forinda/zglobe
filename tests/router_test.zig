@@ -99,3 +99,45 @@ test "health answers ok as JSON; jsonStatus sets the status" {
     try testing.expectEqualStrings("{\"status\":\"ok\"}", res.body);
     try testing.expectEqual(http.Status.created, (try ctx.jsonStatus(.created, .{ .id = 1 })).status);
 }
+
+const Input = struct { title: zg.String(.{ .min = 1 }) };
+const Page = struct { limit: zg.Int(u8, .{ .max = 50 }) = .{ .value = 10 } };
+
+fn save(ctx: *Context, p: struct { id: u64 }, body: zg.Body(Input), query: zg.Query(Page)) !http.Response {
+    return ctx.text("{d} {s} {d}", .{ p.id, body.value.title.value, query.value.limit.value });
+}
+/// Extractors in any order, without path params.
+fn search(ctx: *Context, query: zg.Query(Page), body: zg.Body(Input)) !http.Response {
+    return ctx.text("{s} {d}", .{ body.value.title.value, query.value.limit.value });
+}
+
+const Typed = Router(.{
+    .{ .POST, "/items/:id", save },
+    .{ .POST, "/search", search },
+});
+
+test "Body and Query arrive parsed and checked" {
+    var client: zg.testing.Client(Typed) = .init(testing.allocator, testing.io, .{});
+    defer client.deinit();
+
+    try testing.expectEqualStrings("7 hat 10", (try client.post("/items/7", "{\"title\":\"hat\"}")).body);
+    try testing.expectEqualStrings("7 hat 3", (try client.post("/items/7?limit=3", "{\"title\":\"hat\"}")).body);
+    try testing.expectEqualStrings("hat 5", (try client.post("/search?limit=5", "{\"title\":\"hat\"}")).body);
+}
+
+test "a bad body is 422 and a bad query 400, before the handler runs" {
+    var client: zg.testing.Client(Typed) = .init(testing.allocator, testing.io, .{});
+    defer client.deinit();
+
+    const body = try client.post("/items/7", "{\"title\":\"\"}");
+    try testing.expectEqual(http.Status.unprocessable_entity, body.status);
+    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"title\",\"message\":\"is too short\"}]}", body.body);
+    try testing.expectEqual(http.Status.unprocessable_entity, (try client.post("/items/7", "")).status);
+
+    const query = try client.post("/items/7?limit=99", "{\"title\":\"hat\"}");
+    try testing.expectEqual(http.Status.bad_request, query.status);
+    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"limit\",\"message\":\"is too large\"}]}", query.body);
+
+    // The path is matched first: a bad id is still a 404.
+    try testing.expectEqual(http.Status.not_found, (try client.post("/items/x", "{\"title\":\"hat\"}")).status);
+}

@@ -175,3 +175,93 @@ test "writes back as plain JSON" {
     const out = try std.fmt.allocPrint(arena.allocator(), "{f}", .{std.json.fmt(v, .{})});
     try testing.expectEqualStrings("{\"title\":\"Hello\",\"rating\":4,\"published\":false}", out);
 }
+
+const Search = struct {
+    q: zg.String(.{ .min = 1, .max = 20 }),
+    page: zg.Int(u32, .{ .min = 1 }) = .{ .value = 1 },
+    exact: bool = false,
+    sort: enum { new, old } = .new,
+    tag: ?[]const u8,
+};
+
+fn expectQueryErrors(query: []const u8, expected: []const zg.schema.FieldError) !void {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const errors = switch (try zg.schema.parseQuery(Search, arena.allocator(), query)) {
+        .ok => return error.TestExpectedInvalid,
+        .invalid => |e| e,
+    };
+    try testing.expectEqual(expected.len, errors.len);
+    for (expected, errors) |want, got| {
+        try testing.expectEqualStrings(want.field, got.field);
+        try testing.expectEqualStrings(want.message, got.message);
+    }
+}
+
+test "parseQuery reads, decodes and defaults query fields" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const full = (try zg.schema.parseQuery(Search, a, "q=caf%C3%A9+au+lait&page=3&exact=1&sort=old&tag=a%26b&utm_source=x")).ok;
+    try testing.expectEqualStrings("café au lait", full.q.value);
+    try testing.expectEqual(3, full.page.value);
+    try testing.expect(full.exact);
+    try testing.expectEqual(.old, full.sort);
+    try testing.expectEqualStrings("a&b", full.tag.?);
+
+    const least = (try zg.schema.parseQuery(Search, a, "q=x")).ok;
+    try testing.expectEqual(1, least.page.value);
+    try testing.expect(!least.exact);
+    try testing.expectEqual(.new, least.sort);
+    try testing.expectEqual(null, least.tag);
+}
+
+test "parseQuery: missing, wrong, repeated and rule-breaking fields are errors" {
+    try expectQueryErrors("", &.{.{ .field = "q", .message = "is required" }});
+    try expectQueryErrors("q=x&page=abc&exact=yes&sort=up", &.{
+        .{ .field = "page", .message = "has a value of the wrong type" },
+        .{ .field = "exact", .message = "has a value of the wrong type" },
+        .{ .field = "sort", .message = "has a value of the wrong type" },
+    });
+    try expectQueryErrors("q=x&page=-1", &.{.{ .field = "page", .message = "has a value of the wrong type" }});
+    try expectQueryErrors("q=%FF", &.{.{ .field = "q", .message = "has a value of the wrong type" }});
+    try expectQueryErrors("q=x&q=y", &.{.{ .field = "q", .message = "is given twice" }});
+    try expectQueryErrors("q=&page=0", &.{
+        .{ .field = "q", .message = "is too short" },
+        .{ .field = "page", .message = "is too small" },
+    });
+}
+
+test "parseQuery errors are bounded by the struct, not the input" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var query: std.ArrayList(u8) = .empty;
+    for (0..2000) |_| try query.appendSlice(arena.allocator(), "q=x&page=bad&");
+    const errors = (try zg.schema.parseQuery(Search, arena.allocator(), query.items)).invalid;
+    try testing.expectEqual(2, errors.len);
+}
+
+const Optionals = struct {
+    n: ?u32 = null,
+    e: ?enum { a, b } = null,
+    s: ?[]const u8 = null,
+    r: ?zg.Int(u8, .{ .max = 9 }) = null,
+};
+
+test "parseQuery: a bad value in an optional field is an error, not absent" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "n=abc", "e=c", "s=%FF", "r=x", "r=300" }) |query| {
+        const errors = (try zg.schema.parseQuery(Optionals, a, query)).invalid;
+        try testing.expectEqual(1, errors.len);
+        try testing.expectEqualStrings("has a value of the wrong type", errors[0].message);
+    }
+    try testing.expectEqualStrings("is too large", (try zg.schema.parseQuery(Optionals, a, "r=10")).invalid[0].message);
+    const ok = (try zg.schema.parseQuery(Optionals, a, "n=4&e=b&s=hi&r=9")).ok;
+    try testing.expectEqual(4, ok.n.?);
+    try testing.expectEqual(.b, ok.e.?);
+    try testing.expectEqualStrings("hi", ok.s.?);
+    try testing.expectEqual(9, ok.r.?.value);
+}
