@@ -4,7 +4,9 @@ A web framework for Zig that makes APIs easy to build: typed routes, typed schem
 migrations in one small, coherent kit, memory safe by construction.
 
 > **Status: early.** Built so far: the HTTP/1.1 parser and server, the typed router and schemas, with runnable
-> examples in `examples/hello` and `examples/json-api`. Everything else in this README is the plan. The name is a working name.
+> examples in `examples/hello` and `examples/json-api`. Everything else in this README is the plan:
+> [roadmap](docs/roadmap.md), tracked as [issues](https://github.com/forinda/zglobe/issues) and
+> [milestones](https://github.com/forinda/zglobe/milestones). The name is a working name.
 
 ## The idea
 
@@ -137,6 +139,11 @@ zig build test      # the tests; also builds the examples
 zig build hello     # run examples/hello on http://127.0.0.1:8080 (PORT=3000 to change)
 zig build json-api  # run examples/json-api: a CRUD API over notes, with /health
 ```
+
+## Contributing
+
+Pick a story from the [issues](https://github.com/forinda/zglobe/issues); [CONTRIBUTING.md](CONTRIBUTING.md) says how
+work moves from a branch to a release.
 
 ## License
 

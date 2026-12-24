@@ -1,0 +1,39 @@
+name: Story
+description: One deliverable piece of an epic, with a check that says when it is done.
+labels: [story]
+body:
+  - type: input
+    id: epic
+    attributes:
+      label: Epic
+      description: The epic this belongs to, as `[E2] #N`. Add this issue as a sub-issue of it too.
+      placeholder: "[E2] #12"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What
+      description: What changes for someone using Z Globe, and why. Keep it to what this one pull request delivers.
+    validations:
+      required: true
+  - type: textarea
+    id: shape
+    attributes:
+      label: Shape
+      description: Optional. How it could look in user code or where it fits in the modules.
+      render: zig
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: "The one check that proves it: a test, a command, a curl. The story is done when this passes in CI."
+    validations:
+      required: true
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      options: ["S: about a day", "M: a few days", "L: a week or more"]
+    validations:
+      required: true

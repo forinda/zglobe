@@ -265,7 +265,7 @@ Each example is a real app in `examples/`, built and tested in CI. Each one prov
 
 ## Build order
 
-Follows the README roadmap; each step ships with its example.
+Each step ships with its example. Milestones, epics and stories: [roadmap.md](roadmap.md) and the GitHub issues.
 
 1. `http`, `router`, `context`, `config`, `log`, `testing` (in-process) ⇒ `hello`, `hardened` (core part)
 2. `schema`, `json` ⇒ `json-api` without a database

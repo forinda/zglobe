@@ -1,0 +1,24 @@
+name: Decision
+description: A choice to make before the stories it blocks can start.
+title: "[D?] "
+labels: [decision]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: The question
+      description: What has to be decided, and which stories wait on it.
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Options
+      description: Each option with what it costs and what it gives.
+    validations:
+      required: true
+  - type: textarea
+    id: recommendation
+    attributes:
+      label: Recommendation
+      description: Optional. Close the issue with the choice made and why.
