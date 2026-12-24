@@ -33,7 +33,8 @@ Checked against the standard library in Zig 0.17:
 | HMAC, SHA-1/2/3, AES-GCM, ChaCha20, Ed25519, ECDSA | Yes | Signed cookies, CSRF, API tokens, WebSocket handshake |
 | TLS client | Yes | Postgres over TLS, outgoing HTTPS, SMTP |
 | TLS server | **No** | Serve behind a proxy (Caddy, nginx) for HTTPS; see decision D2 |
-| gzip, zstd, xz | Yes | Response compression |
+| gzip (flate) | Yes, both ways | Response compression |
+| zstd, xz | Decode only | No zstd or xz response compression without a new encoder |
 | HTTP client | Yes | Webhooks, outgoing calls |
 | `Io` backends: threaded, io_uring, kqueue | Yes | The server runs on threaded today; evented later (D5) |
 | inotify | Yes (Linux) | Dev server rebuild on change |

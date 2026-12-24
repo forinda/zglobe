@@ -26,7 +26,7 @@ choice to make first, a **Bug** if something doesn't work as documented.
 1. Comment on the issue so nobody else picks it up.
 2. Branch off `main`: `feat/typed-query`, `fix/chunked-limits`, `docs/getting-started`.
 3. Make the change with its check. Code layout and style below.
-4. Run what CI runs:
+4. Run these checks before you open the pull request (CI runs the same ones once story E5.1 lands):
 
    ```sh
    zig fmt --check src tests examples build.zig

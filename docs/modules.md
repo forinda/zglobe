@@ -103,7 +103,7 @@ pub const Config = struct {
 | --- | --- | --- | --- |
 | `schema` | Field types with rules (`String(.{ .min, .max })`, `Email`, `Int(.{...})`), validation, error lists per field | Zod, Valibot | v1 |
 | `json` | Parse into and write from schema structs, with depth and size limits | Serde, `std.json` | v1 |
-| `db` | Connection pool, drivers (SQLite first, Postgres second), transactions | Go `database/sql` | v1 |
+| `db` | Connection pool, drivers (Postgres first, SQLite per decision D1), transactions | Go `database/sql` | v1 |
 | `query` | Query builder checked against the struct at comptime: unknown column is a compile error | Drizzle, Ecto, Kysely | v1 |
 | `model` | Struct to table and back, relations (`belongs_to`, `has_many`), timestamps | Ecto schemas, Drizzle | v1 |
 | `migrate` | Migrations from the struct, with rename hints; up, down, status | Rails, Laravel, Drizzle Kit | v1 |
@@ -269,11 +269,10 @@ Each step ships with its example. Milestones, epics and stories: [roadmap.md](ro
 
 1. `http`, `router`, `context`, `config`, `log`, `testing` (in-process) ⇒ `hello`, `hardened` (core part)
 2. `schema`, `json` ⇒ `json-api` without a database
-3. `db` (SQLite), `query`, `model` ⇒ `json-api` complete
+3. `db` (Postgres first, SQLite per decision D1), `query`, `model` ⇒ `json-api` complete
 4. `openapi` ⇒ `json-api` documents itself
 5. `migrate`, `cli` (`migrate`, `routes`)
 6. `time`
 7. `views`, `forms`, `session`, `auth`, `static` ⇒ `blog`
-8. `db` (Postgres)
-9. `inertia` ⇒ `inertia-app`
-10. Platform modules, one at a time, when an app asks for them
+8. `inertia` ⇒ `inertia-app`
+9. Platform modules, one at a time, when an app asks for them
