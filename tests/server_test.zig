@@ -23,7 +23,18 @@ fn big(ctx: *router.Context) !http.Response {
     return .{ .body = body };
 }
 
+fn slow(ctx: *router.Context) !http.Response {
+    try ctx.io.sleep(.fromMilliseconds(300), .awake);
+    return ctx.text("slow", .{});
+}
+fn stuck(ctx: *router.Context) !http.Response {
+    try ctx.io.sleep(.fromSeconds(30), .awake);
+    return ctx.text("never", .{});
+}
+
 const TestApp = router.Router(.{
+    .{ .GET, "/slow", slow },
+    .{ .GET, "/stuck", stuck },
     .{ .GET, "/", hello },
     .{ .POST, "/echo", echo },
     .{ .GET, "/fail", fail },
@@ -32,7 +43,7 @@ const TestApp = router.Router(.{
 
 const TestServer = Server(TestApp);
 
-fn startTest(options: Options) !struct { *TestServer, Io.Future(Io.Cancelable!void) } {
+fn startTest(options: Options) !struct { *TestServer, Io.Future(zg.server.RunError!void) } {
     const s = try testing.allocator.create(TestServer);
     errdefer testing.allocator.destroy(s);
     s.* = try .init(testing.allocator, testing.io, options);
@@ -40,7 +51,7 @@ fn startTest(options: Options) !struct { *TestServer, Io.Future(Io.Cancelable!vo
     return .{ s, try testing.io.concurrent(TestServer.run, .{s}) };
 }
 
-fn stopTest(s: *TestServer, future: *Io.Future(Io.Cancelable!void)) void {
+fn stopTest(s: *TestServer, future: *Io.Future(zg.server.RunError!void)) void {
     future.cancel(testing.io) catch {};
     s.deinit();
     testing.allocator.destroy(s);
@@ -88,6 +99,7 @@ test "bad requests get an error and a closed connection" {
     try testing.expectStringStartsWith(try exchange(s, "GET / HTTP/1.1\r\n\r\n", &out), "HTTP/1.1 400 Bad Request\r\n");
     try testing.expectStringStartsWith(try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999\r\n\r\n", &out), "HTTP/1.1 413 Payload Too Large\r\n");
     try testing.expectStringStartsWith(try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n", &out), "HTTP/1.1 501 Not Implemented\r\n");
+    testing.log_level = .err; // the 500 logs a warning on purpose; the runner resets it per test
     try testing.expectStringStartsWith(try exchange(s, "GET /fail HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &out), "HTTP/1.1 500 Internal Server Error\r\n");
 }
 
@@ -159,4 +171,104 @@ test "a client that reads a little, with a small window, then stalls is dropped"
         if (waited == 100) return error.ConnectionNotDropped; // 5 s
         try io.sleep(.fromMilliseconds(50), .awake);
     }
+}
+
+/// Wait until `s.busy` is `n`: a request has reached its handler.
+fn waitBusy(s: *TestServer, n: u32) !void {
+    var waited: usize = 0;
+    while (s.busy.load(.acquire) != n) : (waited += 1) {
+        if (waited == 500) return error.NeverBusy; // 5 s
+        try testing.io.sleep(.fromMilliseconds(10), .awake);
+    }
+}
+
+fn freeTest(s: *TestServer) void {
+    s.deinit();
+    testing.allocator.destroy(s);
+}
+
+fn elapsedMs(since: Io.Clock.Timestamp) i96 {
+    return @divTrunc(since.untilNow(testing.io).raw.nanoseconds, std.time.ns_per_ms);
+}
+
+test "shutdown lets a request in flight finish, closes it, then run returns" {
+    const io = testing.io;
+    const s, var future = try startTest(.{ .address = try .parse("127.0.0.1", 0) });
+    defer freeTest(s);
+    errdefer future.cancel(io) catch {};
+
+    var out: [512]u8 = undefined;
+    var call = try io.concurrent(exchange, .{ s, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n", &out });
+    errdefer _ = call.cancel(io) catch {};
+    try waitBusy(s, 1);
+    s.shutdown();
+
+    try testing.expectEqualStrings(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 4\r\nConnection: close\r\n\r\nslow",
+        try call.await(io),
+    );
+    try future.await(io);
+}
+
+test "an idle keep-alive connection does not hold up shutdown" {
+    const io = testing.io;
+    const s, var future = try startTest(.{ .address = try .parse("127.0.0.1", 0) });
+    defer freeTest(s);
+    errdefer future.cancel(io) catch {};
+
+    const address: Io.net.IpAddress = try .parse("127.0.0.1", s.port());
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    var send: [256]u8 = undefined;
+    var w = stream.writer(io, &send);
+    try w.interface.writeAll("GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+    try w.interface.flush();
+    var recv: [256]u8 = undefined;
+    var r = stream.reader(io, &recv);
+    const response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\n\r\nhello";
+    var got: [response.len]u8 = undefined;
+    try r.interface.readSliceAll(&got);
+    try testing.expectEqualStrings(response, &got);
+
+    // The connection now waits for its next request, for up to 10 s.
+    const start: Io.Clock.Timestamp = .now(io, .awake);
+    s.shutdown();
+    try future.await(io);
+    try testing.expect(elapsedMs(start) < 2000);
+    var rest: [16]u8 = undefined;
+    try testing.expectEqual(0, try r.interface.readSliceShort(&rest)); // closed
+}
+
+test "shutdown_timeout bounds a request that does not finish" {
+    const io = testing.io;
+    const s, var future = try startTest(.{
+        .address = try .parse("127.0.0.1", 0),
+        .shutdown_timeout = .fromMilliseconds(100),
+    });
+    defer freeTest(s);
+    errdefer future.cancel(io) catch {};
+
+    var out: [512]u8 = undefined;
+    var call = try io.concurrent(exchange, .{ s, "GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n", &out });
+    errdefer _ = call.cancel(io) catch {};
+    try waitBusy(s, 1);
+
+    const start: Io.Clock.Timestamp = .now(io, .awake);
+    s.shutdown();
+    try future.await(io);
+    try testing.expect(elapsedMs(start) < 2000);
+    try testing.expectEqualStrings("", try call.await(io)); // closed without an answer
+}
+
+test "SIGINT stops run gracefully" {
+    const io = testing.io;
+    const s, var future = try startTest(.{ .address = try .parse("127.0.0.1", 0) });
+    defer freeTest(s);
+    errdefer future.cancel(io) catch {};
+
+    // An answer means run is accepting, so its signal handlers are in place.
+    var out: [512]u8 = undefined;
+    try testing.expectStringStartsWith(try exchange(s, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &out), "HTTP/1.1 200 OK");
+    try std.posix.raise(.INT);
+    try future.await(io);
 }

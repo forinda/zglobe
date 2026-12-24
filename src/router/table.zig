@@ -1,16 +1,33 @@
 //! Routes, built at compile time. A route is `.{ method, pattern, handler }`.
-//! A handler is `fn (*Context) !Response` or `fn (*Context, Params) !Response`,
-//! where `Params` is a struct whose fields are the pattern's `:names`.
-//! A name in one and not the other is a compile error.
+//! A handler is `fn (*Context, ...) !Response`. After the context it takes,
+//! in any order and each at most once: a params struct whose fields are the
+//! pattern's `:names` (a name in one and not the other is a compile error),
+//! `zg.Body(T)` and `zg.Query(T)` (see `extract.zig`).
 
 const std = @import("std");
 const http = @import("../http.zig");
 const Context = @import("context.zig").Context;
+const extract = @import("extract.zig");
+const schema = @import("../schema.zig");
+
+const log = std.log.scoped(.zglobe);
 
 pub fn Router(comptime routes: anytype) type {
     inline for (routes) |r| checkRoute(r[1], r[2]);
 
     return struct {
+        /// `dispatch`, with a handler's error answered as a 500 and logged.
+        /// `error.Canceled` (the server shutting down) is passed on instead:
+        /// a canceled request gets no answer. The server and `zg.testing`
+        /// both answer through this.
+        pub fn handle(ctx: *Context) error{Canceled}!http.Response {
+            return dispatch(ctx) catch |err| {
+                if (@as(anyerror, err) == error.Canceled) return error.Canceled;
+                log.warn("{s} {s}: {t}", .{ @tagName(ctx.request.method), ctx.request.path, err });
+                return .{ .status = .internal_server_error, .body = "Internal Server Error" };
+            };
+        }
+
         /// Run the first route that matches. No match is a 404; a path that
         /// matches with the wrong method is a 405 with `Allow`. A GET route
         /// also answers HEAD (the server sends no body).
@@ -47,12 +64,29 @@ fn segments(comptime pattern: []const u8) []const []const u8 {
     }
 }
 
-fn Params(comptime handler: anytype) type {
+/// The handler's arguments after the context.
+fn Args(comptime handler: anytype) []const ?type {
     const args = @typeInfo(@TypeOf(handler)).@"fn".param_types;
-    return if (args.len == 2) args[1].? else void;
+    if (args.len == 0 or args[0] != *Context) @compileError("a handler's first argument is *zg.Context");
+    return args[1..];
+}
+
+/// The path params struct, or void when the handler takes none.
+fn Params(comptime handler: anytype) type {
+    comptime var P: type = void;
+    inline for (comptime Args(handler)) |A| if (comptime extract.kindOf(A.?) == null) {
+        if (P != void) @compileError("a handler takes at most one params struct");
+        P = A.?;
+    };
+    return P;
 }
 
 fn checkRoute(comptime pattern: []const u8, comptime handler: anytype) void {
+    var kinds: std.EnumSet(extract.Kind) = .empty;
+    for (Args(handler)) |A| if (extract.kindOf(A.?)) |k| {
+        if (kinds.contains(k)) @compileError("route " ++ pattern ++ ": handler takes zg." ++ @tagName(k) ++ " twice");
+        kinds.insert(k);
+    };
     const P = Params(handler);
     var names: []const []const u8 = &.{};
     for (segments(pattern)) |s| if (s.len > 0 and s[0] == ':') {
@@ -91,9 +125,37 @@ fn Call(comptime handler: anytype) type {
         ctx: *Context,
         params: Params(handler),
 
+        /// Fill the handler's arguments and run it. An extractor that
+        /// fails answers instead, so the handler never sees bad input.
         fn call(c: @This()) !http.Response {
-            return if (Params(handler) == void) handler(c.ctx) else handler(c.ctx, c.params);
+            var args: std.meta.ArgsTuple(@TypeOf(handler)) = undefined;
+            args[0] = c.ctx;
+            inline for (comptime Args(handler), 1..) |A, i| {
+                if (comptime extract.kindOf(A.?) == null) {
+                    args[i] = c.params;
+                } else switch (try fill(A.?, c.ctx)) {
+                    .ok => |v| args[i] = v,
+                    .response => |r| return r,
+                }
+            }
+            return @call(.auto, handler, args);
         }
+    };
+}
+
+/// Parse and validate an extractor's input: a 422 for a body, a 400 for a
+/// query, each with every field error.
+fn fill(comptime E: type, ctx: *Context) !union(enum) { ok: E, response: http.Response } {
+    const result = switch (E.zg_extract) {
+        .body => try schema.parse(E.Value, ctx.arena, ctx.request.body),
+        .query => try schema.parseQuery(E.Value, ctx.arena, ctx.request.query),
+    };
+    return switch (result) {
+        .ok => |v| .{ .ok = .{ .value = v } },
+        .invalid => |errors| .{ .response = try ctx.jsonStatus(switch (E.zg_extract) {
+            .body => .unprocessable_entity,
+            .query => .bad_request,
+        }, .{ .errors = errors }) },
     };
 }
 

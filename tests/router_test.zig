@@ -22,25 +22,12 @@ const App = Router(.{
     .{ .GET, "/users/:name/:id", showUser },
 });
 
-fn get(method: http.Method, path: []const u8) !struct { http.Status, []const u8 } {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    errdefer arena.deinit();
-    var ctx: Context = .{
-        .arena = arena.allocator(),
-        .io = testing.io,
-        .request = .{ .method = method, .path = path, .query = "", .headers = &.{}, .content_length = 0 },
-    };
-    const res = try App.dispatch(&ctx);
-    const body = try testing.allocator.dupe(u8, res.body);
-    arena.deinit();
-    return .{ res.status, body };
-}
-
 fn expectRoute(method: http.Method, path: []const u8, status: http.Status, body: []const u8) !void {
-    const got = try get(method, path);
-    defer testing.allocator.free(got[1]);
-    try testing.expectEqual(status, got[0]);
-    try testing.expectEqualStrings(body, got[1]);
+    var client: zg.testing.Client(App) = .init(testing.allocator, testing.io, .{});
+    defer client.deinit();
+    const res = try client.request(method, path, .{});
+    try testing.expectEqual(status, res.status);
+    try testing.expectEqualStrings(body, res.body);
 }
 
 test "dispatches with typed params" {
@@ -71,14 +58,9 @@ const Multi = Router(.{
 });
 
 test "405 lists every method the path allows" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    var ctx: Context = .{
-        .arena = arena.allocator(),
-        .io = testing.io,
-        .request = .{ .method = .POST, .path = "/items/1", .query = "", .headers = &.{}, .content_length = 0 },
-    };
-    const res = try Multi.dispatch(&ctx);
+    var client: zg.testing.Client(Multi) = .init(testing.allocator, testing.io, .{});
+    defer client.deinit();
+    const res = try client.post("/items/1", "");
     try testing.expectEqual(http.Status.method_not_allowed, res.status);
     try testing.expectEqualStrings("GET, HEAD, PUT, DELETE", res.allow.?);
 }
@@ -116,4 +98,46 @@ test "health answers ok as JSON; jsonStatus sets the status" {
     try testing.expectEqualStrings("application/json", res.content_type);
     try testing.expectEqualStrings("{\"status\":\"ok\"}", res.body);
     try testing.expectEqual(http.Status.created, (try ctx.jsonStatus(.created, .{ .id = 1 })).status);
+}
+
+const Input = struct { title: zg.String(.{ .min = 1 }) };
+const Page = struct { limit: zg.Int(u8, .{ .max = 50 }) = .{ .value = 10 } };
+
+fn save(ctx: *Context, p: struct { id: u64 }, body: zg.Body(Input), query: zg.Query(Page)) !http.Response {
+    return ctx.text("{d} {s} {d}", .{ p.id, body.value.title.value, query.value.limit.value });
+}
+/// Extractors in any order, without path params.
+fn search(ctx: *Context, query: zg.Query(Page), body: zg.Body(Input)) !http.Response {
+    return ctx.text("{s} {d}", .{ body.value.title.value, query.value.limit.value });
+}
+
+const Typed = Router(.{
+    .{ .POST, "/items/:id", save },
+    .{ .POST, "/search", search },
+});
+
+test "Body and Query arrive parsed and checked" {
+    var client: zg.testing.Client(Typed) = .init(testing.allocator, testing.io, .{});
+    defer client.deinit();
+
+    try testing.expectEqualStrings("7 hat 10", (try client.post("/items/7", "{\"title\":\"hat\"}")).body);
+    try testing.expectEqualStrings("7 hat 3", (try client.post("/items/7?limit=3", "{\"title\":\"hat\"}")).body);
+    try testing.expectEqualStrings("hat 5", (try client.post("/search?limit=5", "{\"title\":\"hat\"}")).body);
+}
+
+test "a bad body is 422 and a bad query 400, before the handler runs" {
+    var client: zg.testing.Client(Typed) = .init(testing.allocator, testing.io, .{});
+    defer client.deinit();
+
+    const body = try client.post("/items/7", "{\"title\":\"\"}");
+    try testing.expectEqual(http.Status.unprocessable_entity, body.status);
+    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"title\",\"message\":\"is too short\"}]}", body.body);
+    try testing.expectEqual(http.Status.unprocessable_entity, (try client.post("/items/7", "")).status);
+
+    const query = try client.post("/items/7?limit=99", "{\"title\":\"hat\"}");
+    try testing.expectEqual(http.Status.bad_request, query.status);
+    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"limit\",\"message\":\"is too large\"}]}", query.body);
+
+    // The path is matched first: a bad id is still a 404.
+    try testing.expectEqual(http.Status.not_found, (try client.post("/items/x", "{\"title\":\"hat\"}")).status);
 }

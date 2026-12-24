@@ -33,12 +33,10 @@ const NewNote = struct {
     pinned: bool = false,
 };
 
-/// The body is parsed and every rule checked before the note is used.
-fn createNote(ctx: *zg.Context) !zg.Response {
-    switch (try zg.schema.parse(NewNote, ctx.arena, ctx.request.body)) {
-        .ok => |note| return ctx.jsonStatus(.created, note),
-        .invalid => |errors| return ctx.jsonStatus(.unprocessable_entity, .{ .errors = errors }),
-    }
+/// The body is parsed and every rule checked before this runs: a bad one
+/// is a 422 with every field error.
+fn createNote(ctx: *zg.Context, note: zg.Body(NewNote)) !zg.Response {
+    return ctx.jsonStatus(.created, note.value);
 }
 
 const App = zg.Router(.{

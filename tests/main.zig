@@ -5,4 +5,5 @@ test {
     _ = @import("router_test.zig");
     _ = @import("schema_test.zig");
     _ = @import("server_test.zig");
+    _ = @import("testing_test.zig");
 }

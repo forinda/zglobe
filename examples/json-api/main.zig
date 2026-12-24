@@ -1,7 +1,9 @@
 //! A typed CRUD API over notes, kept in memory until the database module
-//! exists. Shows app state, validated bodies and who owns which memory.
+//! exists. Shows app state, typed bodies and queries, who owns which memory,
+//! and how an app tests itself (at the end).
 //!
 //!     zig build json-api               # http://127.0.0.1:8080 (PORT to change)
+//!                                      # Ctrl-C stops it gracefully; Debug reports any leak
 //!
 //!     curl localhost:8080/health
 //!     curl -i -d '{"title":"Buy milk"}' localhost:8080/notes
@@ -86,33 +88,19 @@ fn notFound(ctx: *zg.Context) !zg.Response {
     return ctx.jsonStatus(.not_found, .{ .error_message = "no such note" });
 }
 
-/// Parse and check the body; on failure answer 422 with every field error.
-fn readInput(ctx: *zg.Context) !union(enum) { ok: NoteInput, response: zg.Response } {
-    return switch (try zg.schema.parse(NoteInput, ctx.arena, ctx.request.body)) {
-        .ok => |v| .{ .ok = v },
-        .invalid => |errors| .{ .response = try ctx.jsonStatus(.unprocessable_entity, .{ .errors = errors }) },
-    };
-}
+/// `?limit=N&after=ID`, checked before `list` runs: a bad value is a 400
+/// with field errors.
+const Page = struct {
+    limit: zg.Int(usize, .{ .min = 1, .max = 100 }) = .{ .value = 20 },
+    after: u64 = 0,
+};
 
-const max_page = 100;
-
-/// `?limit=N&after=ID`: up to `limit` notes (at most `max_page`) with an id
-/// above `after`, and `next` to pass as `after` for the following page.
+/// Up to `limit` notes with an id above `after`, and `next` to pass as
+/// `after` for the following page.
 // ponytail: scans from the start for each page; index by id if stores grow past the 10k cap.
-fn list(ctx: *zg.Context) !zg.Response {
-    var limit: usize = 20;
-    var after: u64 = 0;
-    var params = std.mem.tokenizeScalar(u8, ctx.request.query, '&');
-    while (params.next()) |param| {
-        const eq = std.mem.indexOfScalar(u8, param, '=') orelse continue;
-        const key, const value = .{ param[0..eq], param[eq + 1 ..] };
-        if (std.mem.eql(u8, key, "limit")) {
-            limit = std.fmt.parseInt(usize, value, 10) catch return badQuery(ctx);
-            if (limit == 0 or limit > max_page) return badQuery(ctx);
-        } else if (std.mem.eql(u8, key, "after")) {
-            after = std.fmt.parseInt(u64, value, 10) catch return badQuery(ctx);
-        }
-    }
+fn list(ctx: *zg.Context, query: zg.Query(Page)) !zg.Response {
+    const limit = query.value.limit.value;
+    const after = query.value.after;
 
     var page: std.ArrayList(Note) = .empty;
     var next: ?u64 = null;
@@ -132,10 +120,6 @@ fn list(ctx: *zg.Context) !zg.Response {
     return ctx.json(.{ .notes = page.items, .next = next });
 }
 
-fn badQuery(ctx: *zg.Context) !zg.Response {
-    return ctx.jsonStatus(.bad_request, .{ .error_message = "limit must be 1 to 100 and after a note id" });
-}
-
 fn show(ctx: *zg.Context, p: struct { id: u64 }) !zg.Response {
     const note = blk: {
         const store = try ctx.state(Store);
@@ -147,11 +131,9 @@ fn show(ctx: *zg.Context, p: struct { id: u64 }) !zg.Response {
     return ctx.json(note);
 }
 
-fn create(ctx: *zg.Context) !zg.Response {
-    const in = switch (try readInput(ctx)) {
-        .ok => |v| v,
-        .response => |r| return r,
-    };
+/// The body arrives parsed and checked: a bad one is a 422 before this runs.
+fn create(ctx: *zg.Context, body: zg.Body(NoteInput)) !zg.Response {
+    const in = body.value;
     const note = blk: {
         const store = try ctx.state(Store);
         try store.mutex.lock(ctx.io);
@@ -173,11 +155,8 @@ fn create(ctx: *zg.Context) !zg.Response {
     return res;
 }
 
-fn replace(ctx: *zg.Context, p: struct { id: u64 }) !zg.Response {
-    const in = switch (try readInput(ctx)) {
-        .ok => |v| v,
-        .response => |r| return r,
-    };
+fn replace(ctx: *zg.Context, p: struct { id: u64 }, body: zg.Body(NoteInput)) !zg.Response {
+    const in = body.value;
     const Outcome = union(enum) { ok: Note, missing, full };
     const outcome: Outcome = blk: {
         const store = try ctx.state(Store);
@@ -234,4 +213,67 @@ pub fn main(init: std.process.Init) !void {
 
     std.log.info("listening on http://127.0.0.1:{d}", .{server.port()});
     try server.run();
+}
+
+// Tests, in-process with `zg.testing`: `zig build test` runs them.
+
+const testing = std.testing;
+
+fn testClient(store: *Store) zg.testing.Client(App) {
+    return .init(testing.allocator, testing.io, .{ .state = .of(store) });
+}
+
+test "create, show, replace and delete a note" {
+    var store: Store = .{ .gpa = testing.allocator };
+    defer store.deinit();
+    var client = testClient(&store);
+    defer client.deinit();
+
+    const created = try client.post("/notes", "{\"title\":\"Buy milk\"}");
+    try testing.expectEqual(.created, created.status);
+    try testing.expectEqualStrings("/notes/1", created.location.?);
+    try testing.expectEqualStrings("{\"id\":1,\"title\":\"Buy milk\",\"body\":\"\",\"done\":false}", created.body);
+
+    try testing.expectEqualStrings(created.body, (try client.get("/notes/1")).body);
+    const replaced = try client.put("/notes/1", "{\"title\":\"Buy oat milk\",\"done\":true}");
+    try testing.expectEqualStrings("{\"id\":1,\"title\":\"Buy oat milk\",\"body\":\"\",\"done\":true}", replaced.body);
+
+    try testing.expectEqual(.no_content, (try client.delete("/notes/1")).status);
+    try testing.expectEqual(.not_found, (try client.get("/notes/1")).status);
+    try testing.expectEqual(.not_found, (try client.delete("/notes/1")).status);
+    try testing.expectEqual(.not_found, (try client.put("/notes/1", "{\"title\":\"x\"}")).status);
+}
+
+test "a bad body is 422 with field errors" {
+    var store: Store = .{ .gpa = testing.allocator };
+    defer store.deinit();
+    var client = testClient(&store);
+    defer client.deinit();
+
+    const res = try client.post("/notes", "{\"title\":\"\"}");
+    try testing.expectEqual(.unprocessable_entity, res.status);
+    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"title\",\"message\":\"is too short\"}]}", res.body);
+    try testing.expectEqual(.unprocessable_entity, (try client.post("/notes", "not json")).status);
+    try testing.expectEqual(0, store.notes.count());
+}
+
+test "the list pages with limit and after; bad values are 400" {
+    var store: Store = .{ .gpa = testing.allocator };
+    defer store.deinit();
+    var client = testClient(&store);
+    defer client.deinit();
+
+    for (0..3) |_| _ = try client.post("/notes", "{\"title\":\"n\"}");
+    const first = try client.get("/notes?limit=2");
+    try testing.expectEqualStrings(
+        "{\"notes\":[{\"id\":1,\"title\":\"n\",\"body\":\"\",\"done\":false},{\"id\":2,\"title\":\"n\",\"body\":\"\",\"done\":false}],\"next\":2}",
+        first.body,
+    );
+    const rest = try client.get("/notes?limit=2&after=2");
+    try testing.expectEqualStrings("{\"notes\":[{\"id\":3,\"title\":\"n\",\"body\":\"\",\"done\":false}],\"next\":null}", rest.body);
+
+    for ([_][]const u8{ "/notes?limit=0", "/notes?limit=101", "/notes?limit=x", "/notes?after=-1", "/notes?limit=1&limit=2" }) |target|
+        try testing.expectEqual(.bad_request, (try client.get(target)).status);
+    const bad = try client.get("/notes?limit=0&after=x");
+    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"after\",\"message\":\"has a value of the wrong type\"}]}", bad.body);
 }

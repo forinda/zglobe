@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # Actions are pinned to commits: a moved tag cannot change what runs here.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.0
+      - name: Format
+        run: zig fmt --check src tests examples build.zig
+      # macOS runners are scarce, so macOS is checked by compiling for it.
+      - name: Compile for macOS
+        run: zig build check -Dtarget=aarch64-macos
+      # A passing run prints nothing. Zig prints "failed command" above any
+      # test output, which reads as a failure, so output fails the job: a
+      # test that logs on purpose lowers std.testing.log_level for itself.
+      - name: Test (Debug)
+        run: |
+          zig build test > test.log 2>&1 || { cat test.log; exit 1; }
+          if [ -s test.log ]; then cat test.log; echo "::error::the tests passed but printed output"; exit 1; fi
+      - name: Test (ReleaseSafe)
+        run: |
+          zig build test -Doptimize=ReleaseSafe > test.log 2>&1 || { cat test.log; exit 1; }
+          if [ -s test.log ]; then cat test.log; echo "::error::the tests passed but printed output"; exit 1; fi
