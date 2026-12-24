@@ -41,7 +41,12 @@ test "rejects hostile heads" {
         .{ "GET / HTTP/1.1\r\nA: b\r\n folded\r\n\r\n", error.BadHeader },
         .{ "GET / HTTP/1.1\r\nContent-Length: +5\r\n\r\n", error.BadContentLength },
         .{ "GET / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n", error.BadContentLength },
-        .{ "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", error.UnsupportedTransferEncoding },
+        .{ "GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n", error.UnsupportedTransferEncoding },
+        .{ "GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n", error.UnsupportedTransferEncoding },
+        .{ "GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n", error.BadTransferEncoding },
+        .{ "GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n", error.BadTransferEncoding },
+        .{ "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n", error.BadTransferEncoding },
+        .{ "GET / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n", error.BadTransferEncoding },
         .{ "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999\r\n\r\n", error.BodyTooLarge },
         .{ "GET / HTTP/1.1\r\n\r\n", error.BadHost },
         .{ "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", error.BadHost },
@@ -49,6 +54,72 @@ test "rejects hostile heads" {
         .{ "GET / HTTP/1.1\r\nHost: a/b\r\n\r\n", error.BadHost },
     };
     inline for (cases) |c| try testing.expectError(c[1], parseTest(c[0]));
+}
+
+test "Transfer-Encoding: chunked is read, in any case" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const p = try parseHead(arena.allocator(), "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: Chunked\r\n\r\n", .{});
+    try testing.expect(p.request.chunked);
+    try testing.expectEqual(0, p.request.content_length);
+}
+
+/// Decode `input` fed in pieces of `step` bytes; the body and the bytes used.
+fn decodeChunked(arena: std.mem.Allocator, input: []const u8, step: usize, max_body: usize) !struct { []const u8, usize } {
+    var d: http.ChunkedDecoder = .{ .max_body = max_body };
+    var body: std.ArrayList(u8) = .empty;
+    var at: usize = 0;
+    while (!d.done()) {
+        if (at == input.len) return error.Incomplete;
+        const end = @min(at + step, input.len);
+        at += try d.feed(arena, &body, input[at..end]);
+    }
+    return .{ body.items, at };
+}
+
+test "chunked bodies decode, fed whole or a byte at a time" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const raw = "4\r\nWiki\r\n6;name=v\r\npedia \r\nE\r\nin \r\n\r\nchunks.\r\n0\r\nExpires: never\r\n\r\nNEXT";
+    for ([_]usize{ 1, 2, 7, raw.len }) |step| {
+        const body, const used = try decodeChunked(a, raw, step, 1024);
+        try testing.expectEqualStrings("Wikipedia in \r\n\r\nchunks.", body);
+        try testing.expectEqualStrings("NEXT", raw[used..]);
+    }
+    const empty, _ = try decodeChunked(a, "0\r\n\r\n", 1, 0);
+    try testing.expectEqualStrings("", empty);
+    try testing.expectError(error.Incomplete, decodeChunked(a, "5\r\nhel", 2, 1024));
+}
+
+test "hostile chunked bodies are refused" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const long_ext = "1;" ++ @as([300]u8, @splat('x')) ++ "\r\na\r\n0\r\n\r\n";
+    const long_trailer = "0\r\nX: " ++ @as([5000]u8, @splat('y')) ++ "\r\n\r\n";
+    for ([_][]const u8{
+        "\r\n", // no size
+        "-1\r\n", "+1\r\n", " 1\r\n", "0x1\r\n", "g\r\n", // not plain hex
+        "1 \r\na\r\n0\r\n\r\n", // space after the size
+        "1\na\r\n0\r\n\r\n", // bare LF after the size
+        "1\rxa\r\n0\r\n\r\n", // bare CR after the size
+        "1\r\naXa\r\n0\r\n\r\n", // no CRLF after the data
+        "0\r\n\rx", // bare CR at the end
+        "1\r\na\n0\r\n\r\n", // bare LF after the data
+        "1\r\nab\r\n0\r\n\r\n", // more data than the size
+        "0\r\n\n", // bare LF at the end
+        "0\r\nX: y\nZ: w\r\n\r\n", // bare LF in a trailer
+        "1;a\x00\r\na\r\n0\r\n\r\n", // control byte in an extension
+        "11111111111111111\r\n", // 17 digits
+        long_ext,
+        long_trailer,
+    }) |raw| try testing.expectError(error.BadChunk, decodeChunked(a, raw, 1, 1 << 20));
+
+    // Past max_body, in one chunk or over several; and a size that would overflow.
+    try testing.expectError(error.BodyTooLarge, decodeChunked(a, "b\r\n", 1, 10));
+    try testing.expectError(error.BodyTooLarge, decodeChunked(a, "5\r\naaaaa\r\n6\r\n", 1, 10));
+    try testing.expectError(error.BodyTooLarge, decodeChunked(a, "ffffffffffffffff\r\n", 1, 10));
 }
 
 test "keep-alive follows the version and Connection header" {

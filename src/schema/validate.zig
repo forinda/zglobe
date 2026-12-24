@@ -88,6 +88,8 @@ fn checkValue(
         .@"struct" => |s| if (@hasDecl(T, "zg_rules")) {
             if (value.check()) |message|
                 try errors.append(arena, .{ .field = try path.render(arena), .message = message });
+            // Rules inside the value too: a `List`'s items, a `Rule` over a struct.
+            if (comptime @hasField(T, "value")) try checkValue(@FieldType(T, "value"), arena, errors, path, depth, value.value);
         } else if (comptime isJsonMap(T)) {
             var it = value.map.iterator();
             while (it.next()) |e|

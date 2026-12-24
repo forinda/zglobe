@@ -12,6 +12,8 @@ const wake = @import("wake.zig");
 
 const log = std.log.scoped(.zglobe);
 
+/// Every limit, with its default and what a client gets past it, is listed
+/// in docs/limits.md.
 pub const Options = struct {
     address: Io.net.IpAddress,
     limits: http.Limits = .{},
@@ -138,8 +140,10 @@ pub fn Server(comptime App: type) type {
             const io = s.io;
             const limits = s.options.limits;
 
-            // Bytes read but not yet used: the head, and with pipelining what follows it.
-            const buf = try s.gpa.alloc(u8, limits.max_head);
+            // Bytes read but not yet used: the head, and with pipelining what
+            // follows it. The slack past `max_head` is room to read a chunked
+            // body into while the head still holds the request's path and headers.
+            const buf = try s.gpa.alloc(u8, limits.max_head + chunk_read);
             defer s.gpa.free(buf);
             var filled: usize = 0;
 
@@ -155,8 +159,8 @@ pub fn Server(comptime App: type) type {
                 const parsed = while (true) {
                     if (http.parseHead(arena.allocator(), buf[0..filled], limits)) |p| break p else |err| switch (err) {
                         error.Incomplete => {
-                            if (filled == buf.len) return s.reject(stream, .bad_request);
-                            const n = try readSome(io, stream, buf[filled..], deadline);
+                            if (filled >= limits.max_head) return s.reject(stream, .bad_request);
+                            const n = try readSome(io, stream, buf[filled..limits.max_head], deadline);
                             if (n == 0) return; // peer closed between requests
                             filled += n;
                         },
@@ -170,18 +174,42 @@ pub fn Server(comptime App: type) type {
                 _ = s.busy.fetchAdd(1, .acq_rel);
                 defer _ = s.busy.fetchSub(1, .acq_rel);
 
-                // The body: what is already buffered, then the rest straight from the socket.
-                const body_len: usize = @intCast(request.content_length); // <= limits.max_body
-                const body = try arena.allocator().alloc(u8, body_len);
-                const buffered = @min(filled - parsed.head_len, body_len);
-                @memcpy(body[0..buffered], buf[parsed.head_len..][0..buffered]);
-                var got = buffered;
-                while (got < body_len) {
-                    const n = try readSome(io, stream, body[got..], deadline);
-                    if (n == 0) return;
-                    got += n;
+                // Where the next request starts in `buf`, once this one's body is read.
+                var used = parsed.head_len;
+                if (request.chunked) {
+                    var decoder: http.ChunkedDecoder = .{ .max_body = limits.max_body };
+                    var body: std.ArrayList(u8) = .empty;
+                    while (true) {
+                        used += decoder.feed(arena.allocator(), &body, buf[used..filled]) catch |err| switch (err) {
+                            error.OutOfMemory => return error.OutOfMemory,
+                            error.BodyTooLarge => return s.reject(stream, .payload_too_large),
+                            error.BadChunk => return s.reject(stream, .bad_request),
+                        };
+                        if (decoder.done()) break;
+                        // All of it was used: read the next bytes over it.
+                        used = parsed.head_len;
+                        filled = parsed.head_len;
+                        const n = try readSome(io, stream, buf[filled..], deadline);
+                        if (n == 0) return;
+                        filled += n;
+                    }
+                    request.body = body.items;
+                    request.content_length = body.items.len;
+                } else {
+                    // What is already buffered, then the rest straight from the socket.
+                    const body_len: usize = @intCast(request.content_length); // <= limits.max_body
+                    const body = try arena.allocator().alloc(u8, body_len);
+                    const buffered = @min(filled - parsed.head_len, body_len);
+                    @memcpy(body[0..buffered], buf[parsed.head_len..][0..buffered]);
+                    var got = buffered;
+                    while (got < body_len) {
+                        const n = try readSome(io, stream, body[got..], deadline);
+                        if (n == 0) return;
+                        got += n;
+                    }
+                    request.body = body;
+                    used += buffered;
                 }
-                request.body = body;
 
                 var ctx: router.Context = .{
                     .arena = arena.allocator(),
@@ -209,7 +237,6 @@ pub fn Server(comptime App: type) type {
 
                 // Keep what came after this request for the next one. Only now:
                 // the request's path and headers point into `buf` until here.
-                const used = parsed.head_len + buffered;
                 std.mem.copyForwards(u8, buf, buf[used..filled]);
                 filled -= used;
             }
@@ -222,6 +249,20 @@ pub fn Server(comptime App: type) type {
             const r: http.Response = .{ .status = status, .body = status.phrase(), .close = true };
             r.write(.GET, &w) catch return;
             s.send(stream, w.buffered()) catch return;
+
+            // Lingering close: closing with the client's bytes unread resets
+            // the connection, which can destroy the answer before the client
+            // reads it. Stop sending, then drop what still arrives, for a
+            // bounded time and number of bytes.
+            stream.shutdown(s.io, .send) catch return;
+            const deadline: Io.Clock.Timestamp = .fromNow(s.io, .{ .raw = linger_time, .clock = .awake });
+            var sink: [1024]u8 = undefined;
+            var drained: usize = 0;
+            while (drained < linger_bytes) {
+                const n = readSome(s.io, stream, &sink, deadline) catch return;
+                if (n == 0) return;
+                drained += n;
+            }
         }
 
         /// Send all of `bytes` before `write_timeout` runs out.
@@ -255,6 +296,12 @@ pub const RunError = error{ Canceled, ConcurrencyUnavailable };
 /// Arena memory a connection keeps between requests. More is given back, so
 /// one large response does not pin its memory to the connection.
 const retained_arena = 64 * 1024;
+/// Room past `max_head` in a connection's buffer, to read chunked bodies into.
+const chunk_read = 4096;
+/// After an error answer, how long and how much of the client's request is
+/// read and dropped before closing (see `reject`).
+pub const linger_time: Io.Duration = .fromSeconds(1);
+pub const linger_bytes = 64 * 1024;
 
 /// Send what fits right now without blocking. `null` means the socket is full.
 // ponytail: POSIX only (MSG_DONTWAIT); Windows needs its own non-blocking send.

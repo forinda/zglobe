@@ -92,6 +92,53 @@ test "serves keep-alive, pipelined requests, bodies and HEAD" {
     );
 }
 
+test "chunked bodies are decoded, pipelined requests after them kept" {
+    const s, var future = try startTest(.{ .address = try .parse("127.0.0.1", 0) });
+    defer stopTest(s, &future);
+
+    var out: [2048]u8 = undefined;
+    const got = try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nX-Request-Id: a\r\nTransfer-Encoding: chunked\r\n\r\n" ++
+        "3\r\npin\r\n1;x=y\r\ng\r\n0\r\nT: v\r\n\r\n" ++
+        "GET / HTTP/1.1\r\nHost: x\r\nX-Request-Id: b\r\nConnection: close\r\n\r\n", &out);
+    try testing.expectEqualStrings(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 8\r\nX-Request-Id: a\r\n\r\ngot ping" ++
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\nX-Request-Id: b\r\nConnection: close\r\n\r\nhello",
+        got,
+    );
+}
+
+test "a chunked body larger than the read buffer, sent slowly, arrives whole" {
+    const io = testing.io;
+    const s, var future = try startTest(.{ .address = try .parse("127.0.0.1", 0), .limits = .{ .max_head = 256, .max_body = 64 * 1024 } });
+    defer stopTest(s, &future);
+
+    const address: Io.net.IpAddress = try .parse("127.0.0.1", s.port());
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    var send: [256]u8 = undefined;
+    var w = stream.writer(io, &send);
+    try w.interface.writeAll("POST /echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n");
+    // 40 chunks of 1000 bytes: ten times the 4 KiB read room.
+    const chunk: [1000]u8 = @splat('z');
+    for (0..40) |_| {
+        try w.interface.print("3e8\r\n{s}\r\n", .{&chunk});
+        try w.interface.flush();
+    }
+    try w.interface.writeAll("0\r\n\r\n");
+    try w.interface.flush();
+
+    var recv: [1024]u8 = undefined;
+    var r = stream.reader(io, &recv);
+    const all = try r.interface.allocRemaining(testing.allocator, .unlimited);
+    defer testing.allocator.free(all);
+    try testing.expectStringStartsWith(all, "HTTP/1.1 200 OK\r\n");
+    try testing.expect(std.mem.endsWith(u8, all, "got " ++ @as([40_000]u8, @splat('z'))));
+
+    // Over max_body: a 413.
+    var out: [256]u8 = undefined;
+    try testing.expectStringStartsWith(try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n10001\r\n", &out), "HTTP/1.1 413 Payload Too Large\r\n");
+}
+
 test "bad requests get an error and a closed connection" {
     const s, var future = try startTest(.{ .address = try .parse("127.0.0.1", 0) });
     defer stopTest(s, &future);
@@ -99,9 +146,77 @@ test "bad requests get an error and a closed connection" {
     var out: [2048]u8 = undefined;
     try testing.expectStringStartsWith(try exchange(s, "GET / HTTP/1.1\r\n\r\n", &out), "HTTP/1.1 400 Bad Request\r\n");
     try testing.expectStringStartsWith(try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999\r\n\r\n", &out), "HTTP/1.1 413 Payload Too Large\r\n");
-    try testing.expectStringStartsWith(try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n", &out), "HTTP/1.1 501 Not Implemented\r\n");
+    try testing.expectStringStartsWith(try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip\r\n\r\n", &out), "HTTP/1.1 501 Not Implemented\r\n");
+    // Smuggling: Content-Length with chunked, and a chunk size that is not hex.
+    try testing.expectStringStartsWith(try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", &out), "HTTP/1.1 400 Bad Request\r\n");
+    try testing.expectStringStartsWith(try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nz\r\n", &out), "HTTP/1.1 400 Bad Request\r\n");
     testing.log_level = .err; // the 500 logs a warning on purpose; the runner resets it per test
     try testing.expectStringStartsWith(try exchange(s, "GET /fail HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &out), "HTTP/1.1 500 Internal Server Error\r\n");
+}
+
+test "a head over max_head is a 400" {
+    const s, var future = try startTest(.{ .address = try .parse("127.0.0.1", 0), .limits = .{ .max_head = 128 } });
+    defer stopTest(s, &future);
+
+    var out: [512]u8 = undefined;
+    const long = "GET / HTTP/1.1\r\nHost: x\r\nX-Pad: " ++ @as([200]u8, @splat('p')) ++ "\r\n\r\n";
+    try testing.expectStringStartsWith(try exchange(s, long, &out), "HTTP/1.1 400 Bad Request\r\n");
+    try testing.expectStringStartsWith(try exchange(s, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &out), "HTTP/1.1 200 OK");
+}
+
+test "max_requests_per_connection closes the connection after that many" {
+    const s, var future = try startTest(.{ .address = try .parse("127.0.0.1", 0), .max_requests_per_connection = 2 });
+    defer stopTest(s, &future);
+
+    var out: [1024]u8 = undefined;
+    const req = "GET / HTTP/1.1\r\nHost: x\r\nX-Request-Id: r\r\n\r\n";
+    try testing.expectEqualStrings(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\nX-Request-Id: r\r\n\r\nhello" ++
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\nX-Request-Id: r\r\nConnection: close\r\n\r\nhello",
+        try exchange(s, req ++ req ++ req, &out), // the third is never answered
+    );
+}
+
+test "max_connections closes connections past it on accept" {
+    const io = testing.io;
+    const s, var future = try startTest(.{ .address = try .parse("127.0.0.1", 0), .max_connections = 1 });
+    defer stopTest(s, &future);
+
+    // The one slot, held open by an idle keep-alive connection.
+    const address: Io.net.IpAddress = try .parse("127.0.0.1", s.port());
+    const held = try address.connect(io, .{ .mode = .stream });
+    var out: [256]u8 = undefined;
+    var send: [256]u8 = undefined;
+    var w = held.writer(io, &send);
+    try w.interface.writeAll("GET / HTTP/1.1\r\nHost: x\r\n\r\n");
+    try w.interface.flush();
+    var recv: [256]u8 = undefined;
+    var r = held.reader(io, &recv);
+    _ = try r.interface.takeDelimiterInclusive('o'); // "HTTP/1.1 200 O": it is being served
+
+    // A second connection is closed at once, before it sends anything.
+    {
+        const extra = try address.connect(io, .{ .mode = .stream });
+        defer extra.close(io);
+        var extra_recv: [64]u8 = undefined;
+        var er = extra.reader(io, &extra_recv);
+        var got: [64]u8 = undefined;
+        try testing.expectEqual(0, try er.interface.readSliceShort(&got));
+    }
+
+    // Freed: a new connection is served again (the slot frees as the server sees the close).
+    held.close(io);
+    var tries: usize = 0;
+    while (true) : (tries += 1) {
+        // Still full, the connection is closed with the request unread: a reset.
+        const got = exchange(s, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &out) catch |err| switch (err) {
+            error.ReadFailed => "",
+            else => return err,
+        };
+        if (got.len > 0) break try testing.expectStringStartsWith(got, "HTTP/1.1 200 OK");
+        if (tries == 100) return error.SlotNeverFreed;
+        try io.sleep(.fromMilliseconds(10), .awake);
+    }
 }
 
 test "a silent client is dropped at the request timeout" {
