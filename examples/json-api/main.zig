@@ -1,6 +1,6 @@
 //! A typed CRUD API over notes, kept in memory until the database module
 //! exists. Shows app state, typed bodies and queries,
-//! a route group, errors as problem answers, who owns which memory,
+//! a group with CORS, errors as problem answers, who owns which memory,
 //! and how an app tests itself (at the end).
 //!
 //!     zig build json-api               # http://127.0.0.1:8080 (PORT to change)
@@ -13,6 +13,8 @@
 //!     curl localhost:8080/notes/1
 //!     curl -X PUT -d '{"title":"Buy oat milk","done":true}' localhost:8080/notes/1
 //!     curl -i -X DELETE localhost:8080/notes/1
+//!     curl -i -X OPTIONS -H 'Origin: http://localhost:5173' \
+//!          -H 'Access-Control-Request-Method: POST' localhost:8080/notes   # CORS preflight
 
 const std = @import("std");
 const zg = @import("zglobe");
@@ -182,10 +184,13 @@ fn remove(ctx: *zg.Context, p: struct { id: u64 }) !zg.Response {
     return .{ .status = .no_content };
 }
 
-/// `/health` on its own; the notes API in a group.
+/// A browser app on this origin may call the API; any other origin is refused.
+const Cors = zg.cors(.{ .origins = &.{"http://localhost:5173"} });
+
+/// `/health` on its own; the notes API in a group with CORS.
 const App = zg.Router(.{
     .{ .GET, "/health", zg.health },
-    zg.group("/notes", .{}, .{
+    zg.group("/notes", .{ .middleware = &.{Cors} }, .{
         .{ .GET, "/", list },
         .{ .POST, "/", create },
         .{ .GET, "/:id", show },
@@ -275,4 +280,22 @@ test "the list pages with limit and after; bad values are 400" {
         try testing.expectEqual(.bad_request, (try client.get(target)).status);
     const bad = try client.get("/notes?limit=0&after=x");
     try testing.expectEqualStrings("{\"type\":\"about:blank\",\"title\":\"Bad Request\",\"status\":400,\"errors\":[{\"field\":\"after\",\"message\":\"has a value of the wrong type\"}]}", bad.body);
+}
+
+test "the notes API answers a CORS preflight for its own front end only" {
+    var store: Store = .{ .gpa = testing.allocator };
+    defer store.deinit();
+    var client = testClient(&store);
+    defer client.deinit();
+
+    for ([_]struct { []const u8, bool }{ .{ "http://localhost:5173", true }, .{ "https://evil.com", false } }) |case| {
+        const res = try client.request(.OPTIONS, "/notes", .{ .headers = &.{
+            .{ .name = "Origin", .value = case[0] },
+            .{ .name = "Access-Control-Request-Method", .value = "POST" },
+        } });
+        try testing.expectEqual(.no_content, res.status);
+        var allowed = false;
+        for (res.headers) |h| allowed = allowed or std.mem.eql(u8, h.name, "Access-Control-Allow-Origin");
+        try testing.expectEqual(case[1], allowed);
+    }
 }

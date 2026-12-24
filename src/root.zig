@@ -18,6 +18,7 @@ pub const Router = router.Router;
 pub const Body = router.Body;
 pub const Query = router.Query;
 pub const group = router.group;
+pub const cors = router.cors;
 pub const Server = server.Server;
 pub const Request = http.Request;
 pub const Response = http.Response;

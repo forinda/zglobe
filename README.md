@@ -4,7 +4,7 @@ A web framework for Zig that makes APIs easy to build: typed routes, typed schem
 migrations in one small, coherent kit, memory safe by construction.
 
 > **Status: early.** Built so far: the HTTP/1.1 parser and server with graceful shutdown, the typed router with
-> body and query extractors, groups, middleware, problem-details errors and request ids, schemas and an
+> body and query extractors, groups, middleware, CORS, problem-details errors and request ids, schemas and an
 > in-process test client, with runnable examples in `examples/hello` and `examples/json-api`. Everything else in this README is the plan:
 > [roadmap](docs/roadmap.md), tracked as [issues](https://github.com/forinda/zglobe/issues) and
 > [milestones](https://github.com/forinda/zglobe/milestones). The name is a working name.

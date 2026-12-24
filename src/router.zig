@@ -1,5 +1,5 @@
 //! Routing: a compile-time route table and the per-request context. See
-//! `router/table.zig` and `router/context.zig`; groups, middleware,
+//! `router/table.zig` and `router/context.zig`; groups, middleware, CORS,
 //! problem answers and request ids each have their own file.
 
 pub const Context = @import("router/context.zig").Context;
@@ -10,5 +10,7 @@ pub const Body = @import("router/extract.zig").Body;
 pub const Query = @import("router/extract.zig").Query;
 pub const group = @import("router/group.zig").group;
 pub const GroupOptions = @import("router/group.zig").Options;
+pub const cors = @import("router/cors.zig").cors;
+pub const CorsOptions = @import("router/cors.zig").Options;
 pub const problem = @import("router/problem.zig").problem;
 pub const statusOf = @import("router/problem.zig").statusOf;
