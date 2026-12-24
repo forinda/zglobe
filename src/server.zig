@@ -23,6 +23,9 @@ pub const Options = struct {
     max_connections: u32 = 1024,
     /// Requests served on one connection before it is closed.
     max_requests_per_connection: u32 = 1000,
+    /// Shared app state handed to every handler: `.state = .of(&store)`.
+    /// It must outlive the server, and the handlers that change it must lock.
+    state: ?router.State = null,
 };
 
 /// A server for an app built with `zg.Router(...)`.
@@ -104,7 +107,7 @@ pub fn Server(comptime App: type) type {
 
             var served: u32 = 0;
             while (served < s.options.max_requests_per_connection) : (served += 1) {
-                _ = arena.reset(.retain_capacity);
+                _ = arena.reset(.{ .retain_with_limit = retained_arena });
                 const deadline: Io.Clock.Timestamp = .fromNow(io, .{ .raw = s.options.request_timeout, .clock = .awake });
 
                 // Read until the head is complete.
@@ -137,7 +140,12 @@ pub fn Server(comptime App: type) type {
                 }
                 request.body = body;
 
-                var ctx: router.Context = .{ .arena = arena.allocator(), .request = request };
+                var ctx: router.Context = .{
+                    .arena = arena.allocator(),
+                    .request = request,
+                    .io = io,
+                    .app_state = s.options.state,
+                };
                 var response = App.dispatch(&ctx) catch |err| blk: {
                     log.warn("{s} {s}: {t}", .{ @tagName(request.method), request.path, err });
                     break :blk http.Response{ .status = .internal_server_error, .body = "Internal Server Error" };
@@ -200,6 +208,10 @@ pub fn Server(comptime App: type) type {
         }
     };
 }
+
+/// Arena memory a connection keeps between requests. More is given back, so
+/// one large response does not pin its memory to the connection.
+const retained_arena = 64 * 1024;
 
 /// Send what fits right now without blocking. `null` means the socket is full.
 // ponytail: POSIX only (MSG_DONTWAIT); Windows needs its own non-blocking send.
