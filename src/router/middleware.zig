@@ -11,11 +11,12 @@
 //! reverse order. A middleware's `after` runs only when its `before` let
 //! the request through, so one that answers early sees no `after` of its
 //! own, while the outer ones still run theirs. Afters also see the answer
-//! to a handler's error (see `problem.zig`).
+//! to an error from the handler or an inner middleware (see `problem.zig`).
 
 const std = @import("std");
 const http = @import("../http.zig");
 const Context = @import("context.zig").Context;
+const problem = @import("problem.zig");
 
 pub fn check(comptime M: type) void {
     if (@typeInfo(M) != .@"struct" or !(@hasDecl(M, "before") or @hasDecl(M, "after")))
@@ -27,7 +28,9 @@ pub fn run(comptime chain: []const type, ctx: *Context, inner: anytype) !http.Re
     if (chain.len == 0) return inner.run(ctx);
     const M = chain[0];
     if (@hasDecl(M, "before")) if (try M.before(ctx)) |early| return early;
-    var res = try run(chain[1..], ctx, inner);
+    // An inner middleware's error is answered here, so this after (CORS,
+    // say) is on that answer too.
+    var res = run(chain[1..], ctx, inner) catch |err| try problem.fromError(ctx, err);
     if (@hasDecl(M, "after")) try M.after(ctx, &res);
     return res;
 }

@@ -58,6 +58,12 @@ pub const Response = struct {
 
     pub const WriteError = std.Io.Writer.Error || error{InvalidHeaderValue};
 
+    /// The first extra header with this name, compared case-insensitively.
+    pub fn header(r: Response, name: []const u8) ?[]const u8 {
+        for (r.headers) |h| if (std.ascii.eqlIgnoreCase(h.name, name)) return h.value;
+        return null;
+    }
+
     /// Add a header, copying the list into `arena`.
     pub fn addHeader(r: *Response, arena: std.mem.Allocator, name: []const u8, value: []const u8) error{OutOfMemory}!void {
         r.headers = try std.mem.concat(arena, Header, &.{ r.headers, &.{.{ .name = name, .value = value }} });

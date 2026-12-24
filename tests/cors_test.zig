@@ -83,7 +83,54 @@ test "answers to a listed origin carry Allow-Origin, errors included" {
     const plain = try client.request(.OPTIONS, "/api/notes", .{ .headers = from });
     try testing.expectEqual(http.Status.method_not_allowed, plain.status);
 
-    // No Origin: no CORS headers at all.
+    // No Origin: no Allow-Origin, but Vary, so a cache keeps it apart.
     const same = try client.get("/api/notes");
-    try testing.expectEqual(null, header(same, "Vary"));
+    try testing.expectEqual(null, header(same, "Access-Control-Allow-Origin"));
+    try testing.expectEqualStrings("Origin", header(same, "Vary").?);
+}
+
+fn login(_: *Context) !http.Response {
+    return error.Unauthorized;
+}
+
+/// Fails with an error instead of answering a response.
+const Deny = struct {
+    pub fn before(_: *Context) !?http.Response {
+        return error.Forbidden;
+    }
+};
+
+const Nested = zg.Router(.{
+    zg.group("", .{ .middleware = &.{Cors} }, .{
+        zg.group("/api", .{ .middleware = &.{Cors} }, .{
+            .{ .GET, "/notes", list },
+            .{ .GET, "/login", login },
+        }),
+        zg.group("/admin", .{ .middleware = &.{Deny} }, .{
+            .{ .GET, "/", list },
+        }),
+    }),
+});
+
+test "CORS in nested groups adds its headers once; inner errors still get them" {
+    var client: zg.testing.Client(Nested) = .init(testing.allocator, testing.io, .{});
+    defer client.deinit();
+    const from: []const http.Header = &.{.{ .name = "Origin", .value = "https://app.example.com" }};
+
+    for ([_]struct { []const u8, http.Status }{
+        .{ "/api/notes", .ok },
+        .{ "/api/login", .unauthorized }, // a handler error
+        .{ "/admin", .forbidden }, // an inner middleware's error
+    }) |case| {
+        const res = try client.request(.GET, case[0], .{ .headers = from });
+        try testing.expectEqual(case[1], res.status);
+        var origins: usize = 0;
+        var credentials: usize = 0;
+        for (res.headers) |h| {
+            if (std.mem.eql(u8, h.name, "Access-Control-Allow-Origin")) origins += 1;
+            if (std.mem.eql(u8, h.name, "Access-Control-Allow-Credentials")) credentials += 1;
+        }
+        try testing.expectEqual(1, origins);
+        try testing.expectEqual(1, credentials);
+    }
 }

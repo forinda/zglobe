@@ -6,7 +6,8 @@
 //! preflight (`OPTIONS` with `Access-Control-Request-Method`) is answered
 //! here with a 204, before routing; the CORS headers are on it only for a
 //! listed origin. Other answers get `Access-Control-Allow-Origin` for a
-//! listed origin, and `Vary: Origin` either way so caches keep them apart.
+//! listed origin, and `Vary: Origin` always, so caches keep them apart.
+//! Installed in nested groups, it adds its headers once.
 
 const std = @import("std");
 const http = @import("../http.zig");
@@ -51,8 +52,13 @@ pub fn cors(comptime options: Options) type {
         }
 
         pub fn after(ctx: *Context, res: *http.Response) !void {
-            const origin = ctx.request.header("origin") orelse return;
+            // Another CORS middleware (an outer group's) already answered:
+            // a second Allow-Origin would make browsers refuse the response.
+            if (res.header("Access-Control-Allow-Origin") != null) return;
+            // Vary even without Origin, so a cache never hands a response
+            // made for no origin (without Allow-Origin) to a listed one.
             try res.addHeader(ctx.arena, "Vary", "Origin");
+            const origin = ctx.request.header("origin") orelse return;
             if (!allowed(origin)) return;
             try res.addHeader(ctx.arena, "Access-Control-Allow-Origin", origin);
             if (options.credentials) try res.addHeader(ctx.arena, "Access-Control-Allow-Credentials", "true");
