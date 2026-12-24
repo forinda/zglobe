@@ -27,7 +27,10 @@ pub const Context = struct {
     // ponytail: local paths only; add `redirectAway(url)` when an app needs external redirects.
     pub fn redirect(_: *Context, to: []const u8) error{UnsafeRedirect}!http.Response {
         if (to.len == 0 or to[0] != '/') return error.UnsafeRedirect;
-        if (to.len > 1 and (to[1] == '/' or to[1] == '\\')) return error.UnsafeRedirect;
+        // Browsers drop tabs and newlines and read `\` as `/`, so `/\t/evil.com`
+        // would become `//evil.com`: refuse them anywhere, not just after the slash.
+        for (to) |c| if (c <= 0x20 or c == 0x7f or c == '\\') return error.UnsafeRedirect;
+        if (to.len > 1 and to[1] == '/') return error.UnsafeRedirect;
         return .{ .status = .see_other, .location = to };
     }
 };
@@ -176,6 +179,6 @@ test "bad params and unknown paths are 404, wrong method is 405" {
 test "redirect is local only" {
     var ctx: Context = undefined;
     try testing.expectEqualStrings("/posts/1", (try ctx.redirect("/posts/1")).location.?);
-    for ([_][]const u8{ "", "https://evil.com", "//evil.com", "/\\evil.com" }) |to|
+    for ([_][]const u8{ "", "https://evil.com", "//evil.com", "/\\evil.com", "/\t/evil.com", "/\n/evil.com", "/ /evil.com" }) |to|
         try testing.expectError(error.UnsafeRedirect, ctx.redirect(to));
 }
