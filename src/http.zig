@@ -183,16 +183,19 @@ pub const Response = struct {
 
     pub const WriteError = std.Io.Writer.Error || error{InvalidHeaderValue};
 
-    /// Write the response as HTTP/1.1 bytes. A CR, LF or other control byte in
-    /// a header value is an error, so no value can split the response.
-    pub fn write(r: Response, w: *std.Io.Writer) WriteError!void {
+    /// Write the response to a request with this method, as HTTP/1.1 bytes.
+    /// A CR, LF or other control byte in a header value is an error, so no
+    /// value can split the response. A HEAD answer keeps `Content-Length` but
+    /// sends no body; a 204 sends neither, so keep-alive never desyncs.
+    pub fn write(r: Response, method: Method, w: *std.Io.Writer) WriteError!void {
         if (!isSafeValue(r.content_type)) return error.InvalidHeaderValue;
         if (r.location) |l| if (!isSafeValue(l)) return error.InvalidHeaderValue;
         try w.print("HTTP/1.1 {d} {s}\r\n", .{ @intFromEnum(r.status), r.status.phrase() });
-        try w.print("Content-Type: {s}\r\nContent-Length: {d}\r\n", .{ r.content_type, r.body.len });
+        const no_content = r.status == .no_content;
+        if (!no_content) try w.print("Content-Type: {s}\r\nContent-Length: {d}\r\n", .{ r.content_type, r.body.len });
         if (r.location) |l| try w.print("Location: {s}\r\n", .{l});
         try w.writeAll("\r\n");
-        try w.writeAll(r.body);
+        if (method != .HEAD and !no_content) try w.writeAll(r.body);
     }
 };
 
@@ -252,18 +255,29 @@ test "limits head size and header count" {
 test "writes a response" {
     var buf: [256]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
-    try (Response{ .status = .see_other, .location = "/posts/1" }).write(&w);
+    try (Response{ .status = .see_other, .location = "/posts/1" }).write(.GET, &w);
     try testing.expectEqualStrings(
         "HTTP/1.1 303 See Other\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 0\r\nLocation: /posts/1\r\n\r\n",
         w.buffered(),
     );
 }
 
+test "HEAD and 204 send no body" {
+    var buf: [256]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    try (Response{ .body = "hello" }).write(.HEAD, &w);
+    try testing.expectEqualStrings("HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 5\r\n\r\n", w.buffered());
+
+    w = .fixed(&buf);
+    try (Response{ .status = .no_content, .body = "ignored" }).write(.GET, &w);
+    try testing.expectEqualStrings("HTTP/1.1 204 No Content\r\n\r\n", w.buffered());
+}
+
 test "a header value cannot split the response" {
     var buf: [256]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);
-    try testing.expectError(error.InvalidHeaderValue, (Response{ .location = "/a\r\nSet-Cookie: x=1" }).write(&w));
-    try testing.expectError(error.InvalidHeaderValue, (Response{ .content_type = "text/html\n" }).write(&w));
+    try testing.expectError(error.InvalidHeaderValue, (Response{ .location = "/a\r\nSet-Cookie: x=1" }).write(.GET, &w));
+    try testing.expectError(error.InvalidHeaderValue, (Response{ .content_type = "text/html\n" }).write(.GET, &w));
     try testing.expectEqual(0, w.buffered().len);
 }
 

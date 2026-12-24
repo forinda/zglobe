@@ -96,17 +96,53 @@ pub fn parse(comptime T: type, arena: std.mem.Allocator, bytes: []const u8) erro
     return if (errors.len == 0) .{ .ok = value } else .{ .invalid = errors };
 }
 
-/// Check every rule on an already-built value.
+/// Check every rule on an already-built value, inside optionals, nested
+/// structs, slices and arrays too. Fields are named by path: `author.name`,
+/// `tags[2]`. A rule inside a union is a compile error, never skipped.
 pub fn validate(comptime T: type, arena: std.mem.Allocator, value: T) error{OutOfMemory}![]const FieldError {
     var errors: std.ArrayList(FieldError) = .empty;
-    const info = @typeInfo(T).@"struct";
-    inline for (info.field_names, info.field_types) |name, F| {
-        if (comptime @typeInfo(F) == .@"struct" and @hasDecl(F, "zg_rules")) {
-            if (@field(value, name).check()) |message|
-                try errors.append(arena, .{ .field = name, .message = message });
-        }
-    }
+    try checkValue(T, arena, &errors, "", value);
     return errors.items;
+}
+
+fn checkValue(
+    comptime T: type,
+    arena: std.mem.Allocator,
+    errors: *std.ArrayList(FieldError),
+    path: []const u8,
+    value: T,
+) error{OutOfMemory}!void {
+    if (comptime !hasRules(T)) return;
+    switch (@typeInfo(T)) {
+        .optional => |o| if (value) |v| try checkValue(o.child, arena, errors, path, v),
+        .pointer => |p| for (value, 0..) |item, i|
+            try checkValue(p.child, arena, errors, try std.fmt.allocPrint(arena, "{s}[{d}]", .{ path, i }), item),
+        .array => |a| for (value, 0..) |item, i|
+            try checkValue(a.child, arena, errors, try std.fmt.allocPrint(arena, "{s}[{d}]", .{ path, i }), item),
+        .@"struct" => |s| if (@hasDecl(T, "zg_rules")) {
+            if (value.check()) |message| try errors.append(arena, .{ .field = path, .message = message });
+        } else inline for (s.field_names, s.field_types) |name, F| {
+            const sub = if (path.len == 0) name else try std.fmt.allocPrint(arena, "{s}.{s}", .{ path, name });
+            try checkValue(F, arena, errors, sub, @field(value, name));
+        },
+        else => unreachable, // hasRules is false for every other type
+    }
+}
+
+/// Whether a value of `T` can hold a rule anywhere inside it.
+fn hasRules(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .optional => |o| hasRules(o.child),
+        .pointer => |p| p.size == .slice and hasRules(p.child),
+        .array => |a| hasRules(a.child),
+        .@"struct" => |s| @hasDecl(T, "zg_rules") or for (s.field_types) |F| {
+            if (hasRules(F)) break true;
+        } else false,
+        .@"union" => |u| for (u.field_types) |F| {
+            if (hasRules(F)) @compileError("schema rules inside a union are not checked yet: " ++ @typeName(T));
+        } else false,
+        else => false,
+    };
 }
 
 // Tests
@@ -155,6 +191,31 @@ test "bad input is an error, never a crash" {
     try expectInvalid("{\"title\":\"Hello\",\"rating\":1,\"admin\":true}", &.{.{ .field = "", .message = "has an unknown field" }});
     try expectInvalid("{\"title\":\"Hello\",\"rating\":300}", &.{.{ .field = "", .message = "has a value of the wrong type" }});
     try expectInvalid("{\"title\":", &.{.{ .field = "", .message = "is not valid JSON" }});
+}
+
+test "checks rules in optionals, nested structs and slices" {
+    const Author = struct { name: String(.{ .min = 2 }) };
+    const Doc = struct {
+        subtitle: ?String(.{ .max = 3 }) = null,
+        author: Author,
+        tags: []const String(.{ .min = 1 }) = &.{},
+        ids: []const u64 = &.{},
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const r = try parse(Doc, arena.allocator(),
+        \\{"subtitle":"toolong","author":{"name":"A"},"tags":["ok",""],"ids":[1,2]}
+    );
+    const expected = [_]FieldError{
+        .{ .field = "subtitle", .message = "is too long" },
+        .{ .field = "author.name", .message = "is too short" },
+        .{ .field = "tags[1]", .message = "is too short" },
+    };
+    try testing.expectEqual(expected.len, r.invalid.len);
+    for (expected, r.invalid) |e, got| {
+        try testing.expectEqualStrings(e.field, got.field);
+        try testing.expectEqualStrings(e.message, got.message);
+    }
 }
 
 test "writes back as plain JSON" {

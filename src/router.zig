@@ -111,11 +111,20 @@ fn Call(comptime handler: anytype) type {
     };
 }
 
+/// A decoded string param is one path segment of text: no `/` or `\` (from
+/// `%2F`, `%5C`), no NUL or control bytes, not `.` or `..`, valid UTF-8.
+/// Anything else is a 404, so a handler never sees `../etc/passwd`.
+fn isSafeSegment(s: []const u8) bool {
+    if (std.mem.eql(u8, s, ".") or std.mem.eql(u8, s, "..")) return false;
+    for (s) |c| if (c < 0x20 or c == 0x7f or c == '/' or c == '\\') return false;
+    return std.unicode.utf8ValidateSlice(s);
+}
+
 fn parseParam(comptime T: type, s: []const u8) ?T {
     if (s.len == 0) return null;
     return switch (@typeInfo(T)) {
         .int => std.fmt.parseInt(T, s, 10) catch null,
-        .pointer => if (T == []const u8) s else @compileError("param type must be an integer or []const u8"),
+        .pointer => if (T == []const u8) (if (isSafeSegment(s)) s else null) else @compileError("param type must be an integer or []const u8"),
         else => @compileError("param type must be an integer or []const u8"),
     };
 }
@@ -173,6 +182,11 @@ test "bad params and unknown paths are 404, wrong method is 405" {
     try expectRoute(.GET, "/posts/", .not_found, "");
     try expectRoute(.GET, "/posts/1/extra", .not_found, "");
     try expectRoute(.GET, "/nope", .not_found, "");
+    try expectRoute(.GET, "/users/..%2Fetc/1", .not_found, "");
+    try expectRoute(.GET, "/users/a%5Cb/1", .not_found, "");
+    try expectRoute(.GET, "/users/%2E%2E/1", .not_found, "");
+    try expectRoute(.GET, "/users/a%00/1", .not_found, "");
+    try expectRoute(.GET, "/users/%FF/1", .not_found, "");
     try expectRoute(.POST, "/posts/1", .method_not_allowed, "");
 }
 
