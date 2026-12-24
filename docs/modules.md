@@ -44,11 +44,11 @@ of scope.
 | Module | Owns | Idea from | Status |
 | --- | --- | --- | --- |
 | `http` | HTTP/1.1 server on `std.Io`, request parser with limits, response writer, keep-alive | Go `net/http` | v1 |
-| `router` | Comptime route table, typed path params, route groups, named routes | KZig, Axum | v1 |
+| `router` | Comptime route table, typed path params, route groups, named routes, feature modules | KZig, Axum, NestJS modules | v1 |
 | `context` | Per-request `Context`: arena, request, response helpers, typed extractors | Axum extractors, Hono `c` | v1 |
-| `middleware` | `before`/`after` functions, onion order, per group | Express, Hono | v1 |
-| `config` | Typed config struct loaded from env and `.env`, checked at startup | 12-factor, Pydantic settings | v1 |
-| `log` | Structured logs, request id, one line per request | Phoenix, Go `slog` | v1 |
+| `middleware` | `before`/`after` functions, onion order, per group; guards per route | Express, NestJS guards | v1 |
+| `config` | Typed config struct loaded from env and `.env`, checked at startup | Spring Boot, 12-factor | v1 |
+| `log` | Structured logs, request id, one line per request | Go `slog`, Spring Boot Actuator (`/health`) | v1 |
 | `time` | Dates, zones, durations (`zui.time`) | Temporal | v1 |
 
 ```zig
@@ -92,8 +92,8 @@ pub const Config = struct {
 | `db` | Connection pool, drivers (SQLite first, Postgres second), transactions | Go `database/sql` | v1 |
 | `query` | Query builder checked against the struct at comptime: unknown column is a compile error | Drizzle, Ecto, Kysely | v1 |
 | `model` | Struct to table and back, relations (`belongs_to`, `has_many`), timestamps | Ecto schemas, Drizzle | v1 |
-| `migrate` | Migrations from the struct, with rename hints; up, down, status | Prisma, Drizzle Kit, Rails | v1 |
-| `seed` | Factories and seeders from the same struct | Rails fixtures, factory_bot | later |
+| `migrate` | Migrations from the struct, with rename hints; up, down, status | Rails, Laravel, Drizzle Kit | v1 |
+| `seed` | Factories and seeders from the same struct | Laravel factories, Rails fixtures | later |
 
 ```zig
 // schema: the struct is the schema. Layers compose with plain struct fields.
@@ -153,9 +153,9 @@ zg migrate status
 | Module | Owns | Idea from | Status |
 | --- | --- | --- | --- |
 | `views` | Templates compiled at build time, typed against the data passed in, escaped by default, layouts and partials | Askama, templ | v1 |
-| `forms` | Form and multipart parsing into schema structs, CSRF tokens, old input on error | Phoenix, Rails | v1 |
+| `forms` | Form and multipart parsing into schema structs, CSRF tokens, old input on error | Django, Rails | v1 |
 | `session` | Signed cookie sessions, flash messages, store behind one type (cookie, DB) | Rails, Phoenix | v1 |
-| `auth` | Password hashing (`std.crypto` argon2), login, guards, API tokens | Phoenix `gen.auth`, Lucia | v1 |
+| `auth` | Password hashing (`std.crypto` argon2), login, guards, API tokens | Django auth, Phoenix `gen.auth` | v1 |
 | `static` | Static files with ETag and cache headers, safe path joining | every framework | v1 |
 | `inertia` | Typed bridge: a route's props struct becomes the page's TypeScript type | Inertia, tRPC | later |
 | `openapi` | OpenAPI document generated from routes and schema structs, served at `/openapi.json` | FastAPI, Hono | v1 |
@@ -189,7 +189,7 @@ All later. They wait until an app built on v1 needs them.
 
 | Module | Owns | Idea from |
 | --- | --- | --- |
-| `jobs` | Background jobs with a typed payload struct, retries, DB-backed queue first | Oban, Sidekiq, BullMQ |
+| `jobs` | Background jobs with a typed payload struct, retries, DB-backed queue first | Laravel queues, Sidekiq, Oban |
 | `scheduler` | Cron-style tasks declared in code | cron, Oban cron |
 | `mail` | SMTP, mail views from `views` | Action Mailer, Swoosh |
 | `cache` | Get/put/remember with TTL; memory first, Redis later | Rails cache, Django cache |
@@ -214,8 +214,8 @@ try ctx.jobs.push(SendWelcome{ .user_id = user.id });
 
 | Module | Owns | Idea from | Status |
 | --- | --- | --- | --- |
-| `cli` | `zg new`, `zg migrate`, `zg routes`, `zg serve` (rebuild on change) | Rails CLI, Mix, Cargo | v1 (new, migrate, routes) |
-| `testing` | In-process requests without a socket, a test DB per test, leak checks on | Phoenix ConnTest, Hono `app.request` | v1 |
+| `cli` | `zg new`, `zg migrate`, `zg routes`, `zg serve` (rebuild on change) | Laravel Artisan, Rails CLI, Nest CLI | v1 (new, migrate, routes) |
+| `testing` | In-process requests without a socket, a test DB per test, leak checks on | Go `httptest`, Django test client | v1 |
 
 ```zig
 test "creating a post redirects to it" {

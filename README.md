@@ -15,6 +15,20 @@ It grows out of [KZig](https://github.com/forinda/kzig), the Zig take on [KickJS
 and borrows the best ideas from the JavaScript world: Zod-style typed schemas, and a typed Inertia-style bridge between
 server routes and UI pages.
 
+## Borrowing from the best
+
+Z Globe takes the idea each framework got right and leaves the rest:
+
+| From | What Z Globe takes |
+| --- | --- |
+| Express | Middleware as plain functions, in order; a tiny core you can read in an afternoon |
+| Laravel | The whole kit in one place: migrations, queues, mail and a CLI that ship together |
+| Spring Boot | Typed config checked at startup; health and metrics endpoints out of the box |
+| Rails | Conventions over configuration; migrations and generators |
+| Go | A standard-library-first HTTP core, `database/sql`-style pools, plain explicit errors |
+| NestJS | Modules that group routes, guards and services by feature |
+| Django | Batteries included, secure defaults (CSRF, escaping, password hashing) on from day one |
+
 ## Philosophy: simple first
 
 - **Simple.** Few concepts, small modules, no magic you have to look up. If a feature needs a page of explanation,
