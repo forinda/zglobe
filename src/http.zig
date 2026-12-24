@@ -47,6 +47,8 @@ pub const ParseError = error{
     BadTarget,
     UnsupportedVersion,
     BadHeader,
+    /// HTTP/1.1 with no `Host`, more than one, or a malformed one.
+    BadHost,
     BadContentLength,
     /// Chunked bodies are not supported yet; answer 501.
     UnsupportedTransferEncoding,
@@ -93,6 +95,7 @@ pub fn parseHead(arena: std.mem.Allocator, bytes: []const u8, limits: Limits) Pa
     const headers = try arena.alloc(Header, limits.max_headers);
     var count: usize = 0;
     var content_length: ?u64 = null;
+    var hosts: usize = 0;
     while (lines.next()) |line| {
         if (count == limits.max_headers) return error.TooManyHeaders;
         const colon = std.mem.indexOfScalar(u8, line, ':') orelse return error.BadHeader;
@@ -102,6 +105,10 @@ pub fn parseHead(arena: std.mem.Allocator, bytes: []const u8, limits: Limits) Pa
         const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
 
         if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) return error.UnsupportedTransferEncoding;
+        if (std.ascii.eqlIgnoreCase(name, "host")) {
+            hosts += 1;
+            if (hosts > 1 or !isHostValue(value)) return error.BadHost;
+        }
         if (std.ascii.eqlIgnoreCase(name, "content-length")) {
             const n = parseContentLength(value) orelse return error.BadContentLength;
             if (content_length) |prev| if (prev != n) return error.BadContentLength;
@@ -110,6 +117,9 @@ pub fn parseHead(arena: std.mem.Allocator, bytes: []const u8, limits: Limits) Pa
         headers[count] = .{ .name = name, .value = value };
         count += 1;
     }
+
+    // RFC 9112 section 3.2: HTTP/1.1 needs exactly one Host; HTTP/1.0 may omit it.
+    if (hosts == 0 and std.mem.eql(u8, version, "HTTP/1.1")) return error.BadHost;
 
     const length = content_length orelse 0;
     if (length > limits.max_body) return error.BodyTooLarge;
@@ -130,6 +140,12 @@ fn parseContentLength(s: []const u8) ?u64 {
     if (s.len == 0) return null;
     for (s) |c| if (!std.ascii.isDigit(c)) return null; // no sign, no spaces
     return std.fmt.parseInt(u64, s, 10) catch null;
+}
+
+/// `host[:port]`: reg-name, IPv4 or `[IPv6]` characters only. Empty is allowed.
+fn isHostValue(v: []const u8) bool {
+    for (v) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "-._~!$&'()*+,;=:[]%", c) == null) return false;
+    return true;
 }
 
 fn isSafeValue(v: []const u8) bool {
@@ -179,6 +195,8 @@ pub const Response = struct {
     status: Status = .ok,
     content_type: []const u8 = "text/plain; charset=utf-8",
     location: ?[]const u8 = null,
+    /// Methods the path supports, for a 405: `GET, POST`.
+    allow: ?[]const u8 = null,
     body: []const u8 = "",
 
     pub const WriteError = std.Io.Writer.Error || error{InvalidHeaderValue};
@@ -190,10 +208,12 @@ pub const Response = struct {
     pub fn write(r: Response, method: Method, w: *std.Io.Writer) WriteError!void {
         if (!isSafeValue(r.content_type)) return error.InvalidHeaderValue;
         if (r.location) |l| if (!isSafeValue(l)) return error.InvalidHeaderValue;
+        if (r.allow) |a| if (!isSafeValue(a)) return error.InvalidHeaderValue;
         try w.print("HTTP/1.1 {d} {s}\r\n", .{ @intFromEnum(r.status), r.status.phrase() });
         const no_content = r.status == .no_content;
         if (!no_content) try w.print("Content-Type: {s}\r\nContent-Length: {d}\r\n", .{ r.content_type, r.body.len });
         if (r.location) |l| try w.print("Location: {s}\r\n", .{l});
+        if (r.allow) |a| try w.print("Allow: {s}\r\n", .{a});
         try w.writeAll("\r\n");
         if (method != .HEAD and !no_content) try w.writeAll(r.body);
     }
@@ -235,7 +255,11 @@ test "rejects hostile heads" {
         .{ "GET / HTTP/1.1\r\nContent-Length: +5\r\n\r\n", error.BadContentLength },
         .{ "GET / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n", error.BadContentLength },
         .{ "GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n", error.UnsupportedTransferEncoding },
-        .{ "GET / HTTP/1.1\r\nContent-Length: 99999999999\r\n\r\n", error.BodyTooLarge },
+        .{ "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999\r\n\r\n", error.BodyTooLarge },
+        .{ "GET / HTTP/1.1\r\n\r\n", error.BadHost },
+        .{ "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", error.BadHost },
+        .{ "GET / HTTP/1.1\r\nHost: a b\r\n\r\n", error.BadHost },
+        .{ "GET / HTTP/1.1\r\nHost: a/b\r\n\r\n", error.BadHost },
     };
     inline for (cases) |c| try testing.expectError(c[1], parseTest(c[0]));
 }

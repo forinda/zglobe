@@ -181,18 +181,27 @@ fn checkValue(
 /// Whether a value of `T` can hold a rule anywhere inside it. Fails closed:
 /// a rule somewhere `validate` cannot reach is a compile error, never skipped.
 fn hasRules(comptime T: type) bool {
+    return hasRulesIn(T, &.{});
+}
+
+/// `seen` holds the types on the current walk, so recursive types end. A
+/// type met again on its own walk answers false: its other fields are
+/// already being searched from where it was first entered, so no rule is lost.
+fn hasRulesIn(comptime T: type, comptime seen: []const type) bool {
+    for (seen) |S| if (S == T) return false;
+    const next = seen ++ .{T};
     return switch (@typeInfo(T)) {
-        .optional => |o| hasRules(o.child),
+        .optional => |o| hasRulesIn(o.child, next),
         .pointer => |p| switch (p.size) {
-            .one, .slice => hasRules(p.child),
-            .many, .c => if (hasRules(p.child)) @compileError("schema rules behind a many-item pointer cannot be checked: " ++ @typeName(T)) else false,
+            .one, .slice => hasRulesIn(p.child, next),
+            .many, .c => if (hasRulesIn(p.child, next)) @compileError("schema rules behind a many-item pointer cannot be checked: " ++ @typeName(T)) else false,
         },
-        .array => |a| hasRules(a.child),
-        .@"struct" => |s| if (@hasDecl(T, "zg_rules")) true else if (isJsonMap(T)) hasRules(MapValue(T)) else for (s.field_types) |F| {
-            if (hasRules(F)) break true;
+        .array => |a| hasRulesIn(a.child, next),
+        .@"struct" => |s| if (@hasDecl(T, "zg_rules")) true else if (isJsonMap(T)) hasRulesIn(MapValue(T), next) else for (s.field_types) |F| {
+            if (hasRulesIn(F, next)) break true;
         } else false,
         .@"union" => |u| for (u.field_types) |F| {
-            if (hasRules(F)) @compileError("schema rules inside a union are not checked yet: " ++ @typeName(T));
+            if (hasRulesIn(F, next)) @compileError("schema rules inside a union are not checked yet: " ++ @typeName(T));
         } else false,
         else => false,
     };
@@ -200,7 +209,11 @@ fn hasRules(comptime T: type) bool {
 
 /// `std.json.ArrayHashMap(V)`: an object with arbitrary keys.
 fn isJsonMap(comptime T: type) bool {
-    return @hasField(T, "map") and @hasDecl(@FieldType(T, "map"), "values") and T == std.json.ArrayHashMap(MapValue(T));
+    if (!@hasField(T, "map")) return false;
+    const M = @FieldType(T, "map");
+    if (@typeInfo(M) != .@"struct" or !@hasDecl(M, "values")) return false;
+    if (@typeInfo(@TypeOf(M.values)) != .@"fn") return false;
+    return T == std.json.ArrayHashMap(MapValue(T));
 }
 
 fn MapValue(comptime T: type) type {
@@ -322,6 +335,21 @@ test "error paths stay small: long keys cut, errors capped" {
     const first = r.invalid[0].field;
     try testing.expectEqual("labels.".len + max_key_len + "...[0]".len, first.len);
     try testing.expect(std.mem.endsWith(u8, first, "...[0]"));
+}
+
+test "recursive types, json.Value and plain fields named map" {
+    const Node = struct {
+        name: String(.{ .min = 1 }),
+        children: []const @This() = &.{},
+    };
+    const Doc = struct { map: u32, extra: std.json.Value = .null, tree: Node };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const r = try parse(Doc, arena.allocator(),
+        \\{"map":1,"extra":{"any":[1]},"tree":{"name":"a","children":[{"name":"b"},{"name":""}]}}
+    );
+    try testing.expectEqual(1, r.invalid.len);
+    try testing.expectEqualStrings("tree.children[1].name", r.invalid[0].field);
 }
 
 test "writes back as plain JSON" {

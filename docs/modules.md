@@ -16,7 +16,7 @@ because the framework's shape removes the places they come from.
 | --- | --- |
 | Leaks, use-after-free of request data | One arena per request. Everything a handler allocates dies with the request; user code never calls `free`. Data kept past the request is copied out explicitly (`ctx.keep(x)`). |
 | Buffer overflows, bad indexes | Apps build in `ReleaseSafe` by default: bounds, overflow, null and `unreachable` checks stay on in production. |
-| Crashes on hostile input | Every parser (HTTP, JSON, form, multipart, cookies, templates' escaping) returns an error, never panics, and has a fuzz target (`zig build fuzz`). |
+| Crashes on hostile input | Every parser (HTTP, JSON, form, multipart, cookies, templates' escaping) returns an error, never panics, and has a fuzz test. Today that test runs over its seed inputs in `zig build test`; `zig build test --fuzz` waits on a panic in Zig 0.17's own fuzzer. |
 | Unbounded memory per request | Hard limits on header count, header size, body size and JSON depth, set once in config, checked before allocation. |
 | Leaks in framework code | Every test runs on `std.testing.allocator`, which fails on a leak, double free or use-after-free. |
 | Data races | No shared mutable state in user code: the app's shared things (DB pool, cache, config) are behind types that do their own locking. |

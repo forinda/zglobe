@@ -42,14 +42,22 @@ pub fn Router(comptime routes: anytype) type {
         /// Run the first route that matches. No match is a 404; a path that
         /// matches with the wrong method is a 405.
         pub fn dispatch(ctx: *Context) !http.Response {
-            var path_matched = false;
+            var allowed: std.EnumSet(http.Method) = .empty;
             inline for (routes) |r| {
                 if (try match(r[1], r[2], ctx)) |result| {
                     if (r[0] == ctx.request.method) return result.call();
-                    path_matched = true;
+                    allowed.insert(r[0]);
                 }
             }
-            return .{ .status = if (path_matched) .method_not_allowed else .not_found };
+            if (allowed.count() == 0) return .{ .status = .not_found };
+
+            var allow: std.ArrayList(u8) = .empty;
+            var it = allowed.iterator();
+            while (it.next()) |m| {
+                if (allow.items.len > 0) try allow.appendSlice(ctx.arena, ", ");
+                try allow.appendSlice(ctx.arena, @tagName(m));
+            }
+            return .{ .status = .method_not_allowed, .allow = allow.items };
         }
     };
 }
@@ -71,13 +79,16 @@ fn Params(comptime handler: anytype) type {
 
 fn checkRoute(comptime pattern: []const u8, comptime handler: anytype) void {
     const P = Params(handler);
-    var names: usize = 0;
+    var names: []const []const u8 = &.{};
     for (segments(pattern)) |s| if (s.len > 0 and s[0] == ':') {
-        names += 1;
+        for (names) |n| if (std.mem.eql(u8, n, s[1..]))
+            @compileError("route " ++ pattern ++ ": param '" ++ s[1..] ++ "' appears twice");
+        names = names ++ .{s[1..]};
         if (P == void or !@hasField(P, s[1..]))
             @compileError("route " ++ pattern ++ ": handler has no param '" ++ s[1..] ++ "'");
     };
-    if (P != void and @typeInfo(P).@"struct".field_names.len != names)
+    // Names are distinct and each is a field, so equal counts mean every field is named.
+    if (P != void and @typeInfo(P).@"struct".field_names.len != names.len)
         @compileError("route " ++ pattern ++ ": handler params do not match the pattern's :names");
 }
 
@@ -188,6 +199,24 @@ test "bad params and unknown paths are 404, wrong method is 405" {
     try expectRoute(.GET, "/users/a%00/1", .not_found, "");
     try expectRoute(.GET, "/users/%FF/1", .not_found, "");
     try expectRoute(.POST, "/posts/1", .method_not_allowed, "");
+}
+
+const Multi = Router(.{
+    .{ .GET, "/items/:id", showPost },
+    .{ .DELETE, "/items/:id", showPost },
+    .{ .PUT, "/items/:id", showPost },
+});
+
+test "405 lists every method the path allows" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var ctx: Context = .{
+        .arena = arena.allocator(),
+        .request = .{ .method = .POST, .path = "/items/1", .query = "", .headers = &.{}, .content_length = 0 },
+    };
+    const res = try Multi.dispatch(&ctx);
+    try testing.expectEqual(http.Status.method_not_allowed, res.status);
+    try testing.expectEqualStrings("GET, PUT, DELETE", res.allow.?);
 }
 
 test "redirect is local only" {
