@@ -127,3 +127,36 @@ test "a client that never reads is dropped at the write timeout" {
         try io.sleep(.fromMilliseconds(50), .awake);
     }
 }
+
+test "a client that reads a little, with a small window, then stalls is dropped" {
+    const s, var future = try startTest(.{
+        .address = try .parse("127.0.0.1", 0),
+        .write_timeout = .fromMilliseconds(200),
+    });
+    defer stopTest(s, &future);
+    const io = testing.io;
+
+    const address: Io.net.IpAddress = try .parse("127.0.0.1", s.port());
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    // A tiny receive window keeps the server's send queue small, which is
+    // where a "writable" socket can have less free space than one big send.
+    const small: c_int = 2048;
+    try std.posix.setsockopt(stream.socket.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVBUF, std.mem.asBytes(&small));
+
+    var send: [256]u8 = undefined;
+    var w = stream.writer(io, &send);
+    try w.interface.writeAll("GET /big HTTP/1.1\r\nHost: x\r\n\r\n");
+    try w.interface.flush();
+
+    var recv: [4096]u8 = undefined;
+    var r = stream.reader(io, &recv);
+    var some: [1024]u8 = undefined;
+    _ = try r.interface.readSliceShort(&some); // read a little, then stall
+
+    var waited: usize = 0;
+    while (s.active.load(.monotonic) != 0) : (waited += 1) {
+        if (waited == 100) return error.ConnectionNotDropped; // 5 s
+        try io.sleep(.fromMilliseconds(50), .awake);
+    }
+}
