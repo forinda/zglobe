@@ -176,11 +176,18 @@ pub fn Server(comptime App: type) type {
         }
 
         /// Send all of `bytes` before `write_timeout` runs out.
+        ///
+        /// The deadline only bounds the wait for the socket to become
+        /// writable; the write after it is a plain blocking send. Writable
+        /// means some free space, not room for everything, so each write is
+        /// kept to `write_chunk` bytes: it fits, returns at once, and the
+        /// deadline is checked again before the next one.
+        // ponytail: chunked blocking writes; a non-blocking socket would drop the chunk size limit.
         fn send(s: *Self, stream: Io.net.Stream, bytes: []const u8) !void {
             const deadline: Io.Clock.Timestamp = .fromNow(s.io, .{ .raw = s.options.write_timeout, .clock = .awake });
             var rest = bytes;
             while (rest.len > 0) {
-                const data = [_][]const u8{rest};
+                const data = [_][]const u8{rest[0..@min(rest.len, write_chunk)]};
                 const result = try s.io.operateTimeout(.{ .net_write = .{
                     .socket_handle = stream.socket.handle,
                     .data = &data,
@@ -190,6 +197,10 @@ pub fn Server(comptime App: type) type {
         }
     };
 }
+
+/// Largest single socket write. A writable TCP socket has at least this much
+/// free buffer space in practice, so the write never blocks.
+const write_chunk = 16 * 1024;
 
 /// One read with a deadline. Returns 0 when the peer has closed.
 fn readSome(io: Io, stream: Io.net.Stream, dest: []u8, deadline: Io.Clock.Timestamp) !usize {
