@@ -107,7 +107,7 @@ pub fn Server(comptime App: type) type {
 
             var served: u32 = 0;
             while (served < s.options.max_requests_per_connection) : (served += 1) {
-                _ = arena.reset(.retain_capacity);
+                _ = arena.reset(.{ .retain_with_limit = retained_arena });
                 const deadline: Io.Clock.Timestamp = .fromNow(io, .{ .raw = s.options.request_timeout, .clock = .awake });
 
                 // Read until the head is complete.
@@ -208,6 +208,10 @@ pub fn Server(comptime App: type) type {
         }
     };
 }
+
+/// Arena memory a connection keeps between requests. More is given back, so
+/// one large response does not pin its memory to the connection.
+const retained_arena = 64 * 1024;
 
 /// Send what fits right now without blocking. `null` means the socket is full.
 // ponytail: POSIX only (MSG_DONTWAIT); Windows needs its own non-blocking send.
