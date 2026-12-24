@@ -102,13 +102,14 @@ fn create(ctx: *zg.Context) !zg.Response {
     if (store.notes.count() >= Store.max_notes)
         return ctx.jsonStatus(.insufficient_storage, .{ .error_message = "the note limit is reached" });
 
+    // Everything that can fail happens before the store takes the note: once
+    // `put` succeeds the store owns it, and the errdefer must not free it.
     const note = try store.own(store.next_id, in);
     errdefer store.free(note);
-    try store.notes.put(store.gpa, note.id, note);
-    store.next_id += 1;
-
     var res = try ctx.jsonStatus(.created, try copy(ctx.arena, note));
     res.location = try std.fmt.allocPrint(ctx.arena, "/notes/{d}", .{note.id});
+    try store.notes.put(store.gpa, note.id, note); // the last step that can fail
+    store.next_id += 1;
     return res;
 }
 
