@@ -47,5 +47,10 @@ pub fn build(b: *std.Build) void {
         b.step(name, b.fmt("Run examples/{s}", .{name})).dependOn(&b.addRunArtifact(exe).step);
         test_step.dependOn(&exe.step);
         check_step.dependOn(&exe.step);
+
+        // An example's own tests, written as an app's would be (`zg.testing`).
+        const tests = b.addTest(.{ .root_module = exe.root_module });
+        test_step.dependOn(&b.addRunArtifact(tests).step);
+        check_step.dependOn(&tests.step);
     }
 }

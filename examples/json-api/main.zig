@@ -235,3 +235,64 @@ pub fn main(init: std.process.Init) !void {
     std.log.info("listening on http://127.0.0.1:{d}", .{server.port()});
     try server.run();
 }
+
+// Tests, in-process with `zg.testing`: `zig build test` runs them.
+
+const testing = std.testing;
+
+fn testClient(store: *Store) zg.testing.Client(App) {
+    return .init(testing.allocator, testing.io, .{ .state = .of(store) });
+}
+
+test "create, show, replace and delete a note" {
+    var store: Store = .{ .gpa = testing.allocator };
+    defer store.deinit();
+    var client = testClient(&store);
+    defer client.deinit();
+
+    const created = try client.post("/notes", "{\"title\":\"Buy milk\"}");
+    try testing.expectEqual(.created, created.status);
+    try testing.expectEqualStrings("/notes/1", created.location.?);
+    try testing.expectEqualStrings("{\"id\":1,\"title\":\"Buy milk\",\"body\":\"\",\"done\":false}", created.body);
+
+    try testing.expectEqualStrings(created.body, (try client.get("/notes/1")).body);
+    const replaced = try client.put("/notes/1", "{\"title\":\"Buy oat milk\",\"done\":true}");
+    try testing.expectEqualStrings("{\"id\":1,\"title\":\"Buy oat milk\",\"body\":\"\",\"done\":true}", replaced.body);
+
+    try testing.expectEqual(.no_content, (try client.delete("/notes/1")).status);
+    try testing.expectEqual(.not_found, (try client.get("/notes/1")).status);
+    try testing.expectEqual(.not_found, (try client.delete("/notes/1")).status);
+    try testing.expectEqual(.not_found, (try client.put("/notes/1", "{\"title\":\"x\"}")).status);
+}
+
+test "a bad body is 422 with field errors" {
+    var store: Store = .{ .gpa = testing.allocator };
+    defer store.deinit();
+    var client = testClient(&store);
+    defer client.deinit();
+
+    const res = try client.post("/notes", "{\"title\":\"\"}");
+    try testing.expectEqual(.unprocessable_entity, res.status);
+    try testing.expectEqualStrings("{\"errors\":[{\"field\":\"title\",\"message\":\"is too short\"}]}", res.body);
+    try testing.expectEqual(.unprocessable_entity, (try client.post("/notes", "not json")).status);
+    try testing.expectEqual(0, store.notes.count());
+}
+
+test "the list pages with limit and after; bad values are 400" {
+    var store: Store = .{ .gpa = testing.allocator };
+    defer store.deinit();
+    var client = testClient(&store);
+    defer client.deinit();
+
+    for (0..3) |_| _ = try client.post("/notes", "{\"title\":\"n\"}");
+    const first = try client.get("/notes?limit=2");
+    try testing.expectEqualStrings(
+        "{\"notes\":[{\"id\":1,\"title\":\"n\",\"body\":\"\",\"done\":false},{\"id\":2,\"title\":\"n\",\"body\":\"\",\"done\":false}],\"next\":2}",
+        first.body,
+    );
+    const rest = try client.get("/notes?limit=2&after=2");
+    try testing.expectEqualStrings("{\"notes\":[{\"id\":3,\"title\":\"n\",\"body\":\"\",\"done\":false}],\"next\":null}", rest.body);
+
+    for ([_][]const u8{ "/notes?limit=0", "/notes?limit=101", "/notes?limit=x", "/notes?after=-1" }) |target|
+        try testing.expectEqual(.bad_request, (try client.get(target)).status);
+}

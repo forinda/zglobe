@@ -88,6 +88,7 @@ test "bad requests get an error and a closed connection" {
     try testing.expectStringStartsWith(try exchange(s, "GET / HTTP/1.1\r\n\r\n", &out), "HTTP/1.1 400 Bad Request\r\n");
     try testing.expectStringStartsWith(try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999\r\n\r\n", &out), "HTTP/1.1 413 Payload Too Large\r\n");
     try testing.expectStringStartsWith(try exchange(s, "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n", &out), "HTTP/1.1 501 Not Implemented\r\n");
+    testing.log_level = .err; // the 500 logs a warning on purpose; the runner resets it per test
     try testing.expectStringStartsWith(try exchange(s, "GET /fail HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", &out), "HTTP/1.1 500 Internal Server Error\r\n");
 }
 

@@ -146,10 +146,7 @@ pub fn Server(comptime App: type) type {
                     .io = io,
                     .app_state = s.options.state,
                 };
-                var response = App.dispatch(&ctx) catch |err| blk: {
-                    log.warn("{s} {s}: {t}", .{ @tagName(request.method), request.path, err });
-                    break :blk http.Response{ .status = .internal_server_error, .body = "Internal Server Error" };
-                };
+                var response = App.handle(&ctx);
 
                 const last = !request.keep_alive or served + 1 == s.options.max_requests_per_connection;
                 response.close = last;

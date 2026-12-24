@@ -7,10 +7,21 @@ const std = @import("std");
 const http = @import("../http.zig");
 const Context = @import("context.zig").Context;
 
+const log = std.log.scoped(.zglobe);
+
 pub fn Router(comptime routes: anytype) type {
     inline for (routes) |r| checkRoute(r[1], r[2]);
 
     return struct {
+        /// `dispatch`, with a handler's error answered as a 500 and logged.
+        /// The server and `zg.testing` both answer through this.
+        pub fn handle(ctx: *Context) http.Response {
+            return dispatch(ctx) catch |err| {
+                log.warn("{s} {s}: {t}", .{ @tagName(ctx.request.method), ctx.request.path, err });
+                return .{ .status = .internal_server_error, .body = "Internal Server Error" };
+            };
+        }
+
         /// Run the first route that matches. No match is a 404; a path that
         /// matches with the wrong method is a 405 with `Allow`. A GET route
         /// also answers HEAD (the server sends no body).

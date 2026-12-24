@@ -22,25 +22,12 @@ const App = Router(.{
     .{ .GET, "/users/:name/:id", showUser },
 });
 
-fn get(method: http.Method, path: []const u8) !struct { http.Status, []const u8 } {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    errdefer arena.deinit();
-    var ctx: Context = .{
-        .arena = arena.allocator(),
-        .io = testing.io,
-        .request = .{ .method = method, .path = path, .query = "", .headers = &.{}, .content_length = 0 },
-    };
-    const res = try App.dispatch(&ctx);
-    const body = try testing.allocator.dupe(u8, res.body);
-    arena.deinit();
-    return .{ res.status, body };
-}
-
 fn expectRoute(method: http.Method, path: []const u8, status: http.Status, body: []const u8) !void {
-    const got = try get(method, path);
-    defer testing.allocator.free(got[1]);
-    try testing.expectEqual(status, got[0]);
-    try testing.expectEqualStrings(body, got[1]);
+    var client: zg.testing.Client(App) = .init(testing.allocator, testing.io, .{});
+    defer client.deinit();
+    const res = try client.request(method, path, .{});
+    try testing.expectEqual(status, res.status);
+    try testing.expectEqualStrings(body, res.body);
 }
 
 test "dispatches with typed params" {
@@ -71,14 +58,9 @@ const Multi = Router(.{
 });
 
 test "405 lists every method the path allows" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    var ctx: Context = .{
-        .arena = arena.allocator(),
-        .io = testing.io,
-        .request = .{ .method = .POST, .path = "/items/1", .query = "", .headers = &.{}, .content_length = 0 },
-    };
-    const res = try Multi.dispatch(&ctx);
+    var client: zg.testing.Client(Multi) = .init(testing.allocator, testing.io, .{});
+    defer client.deinit();
+    const res = try client.post("/items/1", "");
     try testing.expectEqual(http.Status.method_not_allowed, res.status);
     try testing.expectEqualStrings("GET, HEAD, PUT, DELETE", res.allow.?);
 }
