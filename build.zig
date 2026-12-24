@@ -11,7 +11,18 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
-    const tests = b.addTest(.{ .root_module = mod });
-    const run_tests = b.addRunArtifact(tests);
-    b.step("test", "Run the tests").dependOn(&run_tests.step);
+    const test_step = b.step("test", "Run the tests");
+
+    // Compile checks inside the module.
+    const unit = b.addTest(.{ .root_module = mod });
+    test_step.dependOn(&b.addRunArtifact(unit).step);
+
+    // The test suite in tests/, importing `zglobe` as an app would.
+    const suite = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zglobe", .module = mod }},
+    }) });
+    test_step.dependOn(&b.addRunArtifact(suite).step);
 }
