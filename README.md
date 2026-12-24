@@ -3,8 +3,8 @@
 A web framework for Zig that makes APIs easy to build: typed routes, typed schemas, a database layer and
 migrations in one small, coherent kit, memory safe by construction.
 
-> **Status: ideas.** Nothing is built yet. This repository is a Zig module with no features, and this README is the
-> plan. The name is a working name.
+> **Status: early.** Built so far: the HTTP/1.1 parser and server, the typed router and schemas, with a runnable
+> example in `examples/hello`. Everything else in this README is the plan. The name is a working name.
 
 ## The idea
 
@@ -133,7 +133,8 @@ The schema layer comes first: mapping and migrations both come out of it.
 Requires [Zig 0.17](https://ziglang.org/download/).
 
 ```sh
-zig build test
+zig build test      # the tests; also builds the examples
+zig build hello     # run examples/hello on http://127.0.0.1:8080 (PORT=3000 to change)
 ```
 
 ## License
