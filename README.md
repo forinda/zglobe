@@ -1,15 +1,15 @@
 # Z Globe
 
-A Laravel-style web framework for Zig: templating, a database layer and ORM, migrations and typed schemas in one
-small, coherent kit.
+A web framework for Zig that makes APIs easy to build: typed routes, typed schemas, a database layer and
+migrations in one small, coherent kit, memory safe by construction.
 
 > **Status: ideas.** Nothing is built yet. This repository is a Zig module with no features, and this README is the
 > plan. The name is a working name.
 
 ## The idea
 
-Laravel now exists in Rust (beta, 1 December 2026) and in Go (beta, 2 December 2026). Zig has no Laravel-class
-framework yet. Z Globe is meant to fill that gap, the Zig way.
+Most people who want a memory-safe web server reach for Rust. Z Globe sets out to show that Zig gets there too,
+with comptime instead of a borrow checker, and that an API in Zig can be as quick to write as one in any language.
 
 It grows out of [KZig](https://github.com/forinda/kzig), the Zig take on [KickJS](https://github.com/forinda/kick-js),
 and borrows the best ideas from the JavaScript world: Zod-style typed schemas, and a typed Inertia-style bridge between
@@ -26,6 +26,8 @@ server routes and UI pages.
 - **One struct is the source of truth.** A model's struct gives its validation, its table, its migration and its
   JSON. Nothing is written twice.
 - **Structs, layered, not interfaces.** Schemas are plain structs, composed in layers.
+- **Memory safe by construction.** One arena per request, `ReleaseSafe` builds, limits on every input and fuzzed
+  parsers: no memory bug a user can write by accident. How: [docs/modules.md](docs/modules.md#the-safety-claim-stated-honestly).
 - **From scratch, carefully.** Only the Zig standard library, and untrusted input (requests, JSON, form data) parsed
   defensively: an error, never a crash.
 
@@ -62,13 +64,15 @@ The test for every API: a junior developer reads it without help.
 
 ## Modules
 
+The full split, layers, status and a code sketch per module: [docs/modules.md](docs/modules.md).
+
 | Module | What it does | Where the idea comes from |
 | --- | --- | --- |
 | Schema and validation | Typed schemas from structs, checked at comptime | Zod |
-| Data modeling and ORM | Maps database tables to structs and back | Laravel |
-| Migrations | Moves the database from one schema to the next | Laravel |
+| Data modeling and ORM | Maps database tables to structs and back | Ecto, Drizzle |
+| Migrations | Moves the database from one schema to the next | Prisma, Drizzle Kit |
 | Time | Dates, times, zones and durations (Temporal-style) | zui's `zui.time` |
-| Templating | HTML templates compiled at build time | Laravel |
+| Templating | HTML templates compiled at build time | templ, Askama |
 | Typed Inertia-style layer | A typed bridge between server routes and UI pages | Inertia |
 | Routing | Routes, handlers and middleware | KZig, KickJS |
 
@@ -99,13 +103,12 @@ The schema layer comes first: mapping and migrations both come out of it.
 | --- | --- | --- |
 | [Jetzig](https://github.com/jetzig-framework/jetzig) | Rails-style Zig framework: file-system routing, Zmpl templates, jobs, mail, cache, sessions | One struct for schema, table and migration; study its JetQuery models first |
 | [Zap](https://github.com/zigzap/zap) | Microframework over the C library facil.io | All Zig, and the whole kit, not only the HTTP core |
-| [Laravel for Rust](https://laravel.com/blog/introducing-laravel-for-rust) | Full Laravel on Axum and Tokio: struct models, compiled migrations, views, Inertia | Leads on comptime and simplicity rather than safety |
-| Axum, Actix | Rust web toolkits | Batteries included: you don't assemble the rest yourself |
+| Axum, Actix | Rust web toolkits | Same safety goal, reached with comptime and per-request arenas; batteries included |
 
 ## Open questions
 
 - Migrations: diff the schema against the live database (as Prisma and Drizzle do), or hand-written migration files
-  (as Laravel does)?
+  (as Rails does)?
 - A new project, or KZig grown into a full framework?
 - Which databases first?
 - Its own HTTP core, or an existing Zig server?
