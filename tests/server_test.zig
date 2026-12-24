@@ -17,11 +17,17 @@ fn echo(ctx: *router.Context) !http.Response {
 fn fail(_: *router.Context) !http.Response {
     return error.Boom;
 }
+fn big(ctx: *router.Context) !http.Response {
+    const body = try ctx.arena.alloc(u8, 32 * 1024 * 1024);
+    @memset(body, 'x');
+    return .{ .body = body };
+}
 
 const TestApp = router.Router(.{
     .{ .GET, "/", hello },
     .{ .POST, "/echo", echo },
     .{ .GET, "/fail", fail },
+    .{ .GET, "/big", big },
 });
 
 const TestServer = Server(TestApp);
@@ -95,4 +101,29 @@ test "a silent client is dropped at the request timeout" {
     var out: [64]u8 = undefined;
     // Half a head, then silence: the server closes without answering.
     try testing.expectEqualStrings("", try exchange(s, "GET / HTTP/1.1\r\nHo", &out));
+}
+
+test "a client that never reads is dropped at the write timeout" {
+    const s, var future = try startTest(.{
+        .address = try .parse("127.0.0.1", 0),
+        .write_timeout = .fromMilliseconds(200),
+    });
+    defer stopTest(s, &future);
+    const io = testing.io;
+
+    const address: Io.net.IpAddress = try .parse("127.0.0.1", s.port());
+    const stream = try address.connect(io, .{ .mode = .stream });
+    defer stream.close(io);
+    var send: [256]u8 = undefined;
+    var w = stream.writer(io, &send);
+    try w.interface.writeAll("GET /big HTTP/1.1\r\nHost: x\r\n\r\n");
+    try w.interface.flush();
+
+    // Never read. 32 MiB cannot fit in the socket buffers, so the server's
+    // write stalls until its deadline, then it gives the slot back.
+    var waited: usize = 0;
+    while (s.active.load(.monotonic) != 0) : (waited += 1) {
+        if (waited == 100) return error.ConnectionNotDropped; // 5 s
+        try io.sleep(.fromMilliseconds(50), .awake);
+    }
 }

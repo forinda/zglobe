@@ -1,7 +1,7 @@
 //! The HTTP/1.1 server: accepts connections on `std.Io`, gives each request
 //! its own arena, runs it through a `Router`, writes the response, and keeps
 //! the connection open when the client asks. Every limit is checked before
-//! memory is used for it, and every read has a deadline.
+//! memory is used for it, and every read and write has a deadline.
 
 const std = @import("std");
 const Io = std.Io;
@@ -16,6 +16,9 @@ pub const Options = struct {
     /// Time to read one whole request (head and body), idle keep-alive
     /// included. A slow or silent client is dropped when it runs out.
     request_timeout: Io.Duration = .fromSeconds(10),
+    /// Time to send one whole response. A client that stops reading is
+    /// dropped when it runs out, so it cannot hold a connection slot.
+    write_timeout: Io.Duration = .fromSeconds(10),
     /// Connections served at once; more are closed on accept.
     max_connections: u32 = 1024,
     /// Requests served on one connection before it is closed.
@@ -96,9 +99,6 @@ pub fn Server(comptime App: type) type {
             defer s.gpa.free(buf);
             var filled: usize = 0;
 
-            var send: [4096]u8 = undefined;
-            var writer = stream.writer(io, &send);
-
             var arena: std.heap.ArenaAllocator = .init(s.gpa);
             defer arena.deinit();
 
@@ -111,15 +111,15 @@ pub fn Server(comptime App: type) type {
                 const parsed = while (true) {
                     if (http.parseHead(arena.allocator(), buf[0..filled], limits)) |p| break p else |err| switch (err) {
                         error.Incomplete => {
-                            if (filled == buf.len) return s.reject(&writer.interface, .bad_request);
+                            if (filled == buf.len) return s.reject(stream, .bad_request);
                             const n = try readSome(io, stream, buf[filled..], deadline);
                             if (n == 0) return; // peer closed between requests
                             filled += n;
                         },
                         error.OutOfMemory => return error.OutOfMemory,
-                        error.BodyTooLarge => return s.reject(&writer.interface, .payload_too_large),
-                        error.UnsupportedTransferEncoding => return s.reject(&writer.interface, .not_implemented),
-                        else => return s.reject(&writer.interface, .bad_request),
+                        error.BodyTooLarge => return s.reject(stream, .payload_too_large),
+                        error.UnsupportedTransferEncoding => return s.reject(stream, .not_implemented),
+                        else => return s.reject(stream, .bad_request),
                     }
                 };
                 var request = parsed.request;
@@ -145,14 +145,17 @@ pub fn Server(comptime App: type) type {
 
                 const last = !request.keep_alive or served + 1 == s.options.max_requests_per_connection;
                 response.close = last;
-                response.write(request.method, &writer.interface) catch |err| switch (err) {
+                // ponytail: the response is rendered into the arena, copying the body once;
+                // send header and body as two buffers if big bodies make that copy matter.
+                var out: Io.Writer.Allocating = .init(arena.allocator());
+                response.write(request.method, &out.writer) catch |err| switch (err) {
                     error.InvalidHeaderValue => {
                         log.warn("{s} {s}: response header has a control byte", .{ @tagName(request.method), request.path });
-                        return s.reject(&writer.interface, .internal_server_error);
+                        return s.reject(stream, .internal_server_error);
                     },
-                    error.WriteFailed => return,
+                    error.WriteFailed => return error.OutOfMemory, // an allocating writer fails only on OOM
                 };
-                writer.interface.flush() catch return;
+                try s.send(stream, out.written());
                 if (last) return;
 
                 // Keep what came after this request for the next one. Only now:
@@ -164,10 +167,26 @@ pub fn Server(comptime App: type) type {
         }
 
         /// Answer a request that cannot be served, then close.
-        fn reject(_: *Self, w: *Io.Writer, status: http.Status) void {
+        fn reject(s: *Self, stream: Io.net.Stream, status: http.Status) void {
+            var buf: [256]u8 = undefined;
+            var w: Io.Writer = .fixed(&buf);
             const r: http.Response = .{ .status = status, .body = status.phrase(), .close = true };
-            r.write(.GET, w) catch return;
-            w.flush() catch return;
+            r.write(.GET, &w) catch return;
+            s.send(stream, w.buffered()) catch return;
+        }
+
+        /// Send all of `bytes` before `write_timeout` runs out.
+        fn send(s: *Self, stream: Io.net.Stream, bytes: []const u8) !void {
+            const deadline: Io.Clock.Timestamp = .fromNow(s.io, .{ .raw = s.options.write_timeout, .clock = .awake });
+            var rest = bytes;
+            while (rest.len > 0) {
+                const data = [_][]const u8{rest};
+                const result = try s.io.operateTimeout(.{ .net_write = .{
+                    .socket_handle = stream.socket.handle,
+                    .data = &data,
+                } }, .{ .deadline = deadline });
+                rest = rest[try result.net_write..];
+            }
         }
     };
 }
