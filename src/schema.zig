@@ -40,3 +40,4 @@ pub const max_key_len = validate_.max_key_len;
 pub const Result = parse_.Result;
 pub const parse = parse_.parse;
 pub const parseQuery = query_.parseQuery;
+pub const parseText = query_.parseValue;

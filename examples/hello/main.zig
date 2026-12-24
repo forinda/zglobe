@@ -60,15 +60,17 @@ const App = zg.Router(.{
     .{ .POST, "/notes", createNote },
 });
 
+/// Read at startup by `zg.config.load`: `PORT=3000` or a `.env` line.
+const Config = struct {
+    port: u16 = 8080,
+};
+
 pub fn main(init: std.process.Init) !void {
-    const port_text = init.environ_map.get("PORT") orelse "8080";
-    const port = std.fmt.parseInt(u16, port_text, 10) catch {
-        std.log.err("PORT must be a number from 0 to 65535, got '{s}'", .{port_text});
-        return error.BadPort;
-    };
+    // From the environment or `.env`; a bad PORT stops here with a clear error.
+    const config = try zg.config.load(Config, init.arena.allocator(), init.io, init.environ_map, .{});
 
     var server: zg.Server(App) = try .init(init.gpa, init.io, .{
-        .address = try .parse("127.0.0.1", port),
+        .address = try .parse("127.0.0.1", config.port),
     });
     defer server.deinit();
 

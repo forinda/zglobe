@@ -58,7 +58,8 @@ pub fn parseQuery(comptime T: type, arena: std.mem.Allocator, query: []const u8)
     return if (broken.len == 0) .{ .ok = value } else .{ .invalid = broken };
 }
 
-fn parseValue(comptime F: type, text: []const u8) ?F {
+/// A query or config value, from its text: see `parseQuery` for the types.
+pub fn parseValue(comptime F: type, text: []const u8) ?F {
     if (@typeInfo(F) == .@"struct" and @hasDecl(F, "parseText")) return F.parseText(text);
     if (@typeInfo(F) == .@"struct" and @hasDecl(F, "zg_rules"))
         return .{ .value = parseValue(@FieldType(F, "value"), text) orelse return null };
