@@ -1,0 +1,23 @@
+name: Epic
+description: A large area of work. Its stories are sub-issues.
+title: "[E?] "
+labels: [epic]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: One paragraph a newcomer understands. What is true when every story is done?
+    validations:
+      required: true
+  - type: textarea
+    id: stories
+    attributes:
+      label: Stories
+      description: A checklist of the stories, each added as a sub-issue (`- [ ] #N title`). Can start empty.
+      value: "- [ ] "
+  - type: textarea
+    id: out
+    attributes:
+      label: Out of scope
+      description: What this epic will not do, so it stays finishable.

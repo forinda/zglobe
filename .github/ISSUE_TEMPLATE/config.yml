@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Roadmap
+    url: https://github.com/forinda/zglobe/blob/main/docs/roadmap.md
+    about: Milestones, epics and decisions, and how stories are written. Check it before opening a story.

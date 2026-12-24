@@ -1,0 +1,32 @@
+name: Bug
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security problems:** do not open a public issue. Use GitHub's private vulnerability reporting
+        (Security tab, "Report a vulnerability").
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Smallest reproduction
+      description: The handler, routes or request (a curl command is ideal) that shows it.
+      render: zig
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: Z Globe commit or version, `zig version`, OS.
+      placeholder: "zglobe 0.1.0, zig 0.17.0, Linux x86_64"
+    validations:
+      required: true
