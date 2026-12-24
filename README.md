@@ -81,7 +81,7 @@ The test for every API: a junior developer reads it without help.
 
 ## Modules
 
-The full split, layers, status and a code sketch per module: [docs/modules.md](docs/modules.md).
+The full split, layers, status and a code sketch per module: [docs/modules.md](docs/modules.md). Every limit and its default: [docs/limits.md](docs/limits.md).
 
 | Module | What it does | Where the idea comes from |
 | --- | --- | --- |

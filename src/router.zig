@@ -13,4 +13,5 @@ pub const GroupOptions = @import("router/group.zig").Options;
 pub const cors = @import("router/cors.zig").cors;
 pub const CorsOptions = @import("router/cors.zig").Options;
 pub const problem = @import("router/problem.zig").problem;
+pub const max_request_id_len = @import("router/request_id.zig").max_len;
 pub const statusOf = @import("router/problem.zig").statusOf;

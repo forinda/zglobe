@@ -25,8 +25,11 @@ pub const Request = struct {
     /// The text after `?`, or empty.
     query: []const u8,
     headers: []const Header,
-    /// From `Content-Length`; 0 when absent.
+    /// From `Content-Length`; 0 when absent. For a chunked body, the
+    /// decoded length once the server has read it.
     content_length: u64,
+    /// `Transfer-Encoding: chunked`: the body follows as chunks.
+    chunked: bool = false,
     /// Whether the client wants the connection kept open after this request:
     /// HTTP/1.1 unless `Connection: close`, HTTP/1.0 only with `keep-alive`.
     keep_alive: bool = false,
@@ -53,8 +56,11 @@ pub const ParseError = error{
     /// HTTP/1.1 with no `Host`, more than one, or a malformed one.
     BadHost,
     BadContentLength,
-    /// Chunked bodies are not supported yet; answer 501.
+    /// A transfer coding other than `chunked`; answer 501.
     UnsupportedTransferEncoding,
+    /// `Transfer-Encoding` twice, with `Content-Length`, or on HTTP/1.0:
+    /// how requests are smuggled past a proxy. Answer 400.
+    BadTransferEncoding,
     OutOfMemory,
 };
 
@@ -99,6 +105,7 @@ pub fn parseHead(arena: std.mem.Allocator, bytes: []const u8, limits: Limits) Pa
     var count: usize = 0;
     var content_length: ?u64 = null;
     var hosts: usize = 0;
+    var chunked = false;
     const is_11 = std.mem.eql(u8, version, "HTTP/1.1");
     var keep_alive = is_11;
     while (lines.next()) |line| {
@@ -109,7 +116,11 @@ pub fn parseHead(arena: std.mem.Allocator, bytes: []const u8, limits: Limits) Pa
         for (name) |c| if (!isTokenChar(c)) return error.BadHeader; // also rejects obs-fold
         const value = std.mem.trim(u8, line[colon + 1 ..], " \t");
 
-        if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) return error.UnsupportedTransferEncoding;
+        if (std.ascii.eqlIgnoreCase(name, "transfer-encoding")) {
+            if (chunked) return error.BadTransferEncoding;
+            if (!std.ascii.eqlIgnoreCase(value, "chunked")) return error.UnsupportedTransferEncoding;
+            chunked = true;
+        }
         if (std.ascii.eqlIgnoreCase(name, "connection")) {
             var options = std.mem.tokenizeAny(u8, value, ", \t");
             while (options.next()) |o| {
@@ -133,6 +144,7 @@ pub fn parseHead(arena: std.mem.Allocator, bytes: []const u8, limits: Limits) Pa
     // RFC 9112 section 3.2: HTTP/1.1 needs exactly one Host; HTTP/1.0 may omit it.
     if (hosts == 0 and is_11) return error.BadHost;
 
+    if (chunked and (content_length != null or !is_11)) return error.BadTransferEncoding;
     const length = content_length orelse 0;
     if (length > limits.max_body) return error.BodyTooLarge;
 
@@ -144,6 +156,7 @@ pub fn parseHead(arena: std.mem.Allocator, bytes: []const u8, limits: Limits) Pa
             .headers = headers[0..count],
             .content_length = length,
             .keep_alive = keep_alive,
+            .chunked = chunked,
         },
         .head_len = end + 4,
     };
