@@ -25,4 +25,19 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "zglobe", .module = mod }},
     }) });
     test_step.dependOn(&b.addRunArtifact(suite).step);
+
+    // Examples: `zig build hello`. The test step builds them too, so they never rot.
+    const hello = b.addExecutable(.{
+        .name = "hello",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/hello/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zglobe", .module = mod }},
+        }),
+    });
+    b.installArtifact(hello);
+    const run_hello = b.addRunArtifact(hello);
+    b.step("hello", "Run examples/hello").dependOn(&run_hello.step);
+    test_step.dependOn(&hello.step);
 }
