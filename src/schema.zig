@@ -97,40 +97,82 @@ pub fn parse(comptime T: type, arena: std.mem.Allocator, bytes: []const u8) erro
 }
 
 /// Check every rule on an already-built value, inside optionals, nested
-/// structs, slices and arrays too. Fields are named by path: `author.name`,
-/// `tags[2]`. A rule inside a union is a compile error, never skipped.
+/// structs, slices, arrays and JSON maps too. Fields are named by path:
+/// `author.name`, `tags[2]`, `labels.fr`. A rule `validate` cannot reach is a
+/// compile error, never skipped.
+///
+/// Memory stays bounded by the input: paths live on the stack and become a
+/// string only when a rule fails, long map keys are cut to `max_key_len` in
+/// paths, and checking stops after `max_errors` errors.
 pub fn validate(comptime T: type, arena: std.mem.Allocator, value: T) error{OutOfMemory}![]const FieldError {
     var errors: std.ArrayList(FieldError) = .empty;
-    try checkValue(T, arena, &errors, "", value);
+    try checkValue(T, arena, &errors, &.{ .parent = null, .segment = .root }, value);
     return errors.items;
 }
+
+pub const max_errors = 100;
+pub const max_key_len = 64;
+
+/// One step of a field path, linked to its parent on the stack.
+const Path = struct {
+    parent: ?*const Path,
+    segment: union(enum) { root, field: []const u8, index: usize, key: []const u8 },
+
+    fn render(p: *const Path, arena: std.mem.Allocator) error{OutOfMemory}![]const u8 {
+        var steps: std.ArrayList(*const Path) = .empty;
+        var at: ?*const Path = p;
+        while (at) |step| : (at = step.parent) try steps.append(arena, step);
+
+        var out: std.ArrayList(u8) = .empty;
+        var i = steps.items.len;
+        while (i > 0) {
+            i -= 1;
+            switch (steps.items[i].segment) {
+                .root => {},
+                .field => |name| {
+                    if (out.items.len > 0) try out.append(arena, '.');
+                    try out.appendSlice(arena, name);
+                },
+                .index => |n| try out.print(arena, "[{d}]", .{n}),
+                .key => |key| {
+                    if (out.items.len > 0) try out.append(arena, '.');
+                    try out.appendSlice(arena, key[0..@min(key.len, max_key_len)]);
+                    if (key.len > max_key_len) try out.appendSlice(arena, "...");
+                },
+            }
+        }
+        return out.items;
+    }
+};
 
 fn checkValue(
     comptime T: type,
     arena: std.mem.Allocator,
     errors: *std.ArrayList(FieldError),
-    path: []const u8,
+    path: *const Path,
     value: T,
 ) error{OutOfMemory}!void {
     if (comptime !hasRules(T)) return;
+    if (errors.items.len >= max_errors) return;
     switch (@typeInfo(T)) {
         .optional => |o| if (value) |v| try checkValue(o.child, arena, errors, path, v),
         .pointer => |p| switch (p.size) {
             .one => try checkValue(p.child, arena, errors, path, value.*),
             .slice => for (value, 0..) |item, i|
-                try checkValue(p.child, arena, errors, try std.fmt.allocPrint(arena, "{s}[{d}]", .{ path, i }), item),
+                try checkValue(p.child, arena, errors, &.{ .parent = path, .segment = .{ .index = i } }, item),
             else => unreachable, // hasRules refuses these at compile time
         },
         .array => |a| for (value, 0..) |item, i|
-            try checkValue(a.child, arena, errors, try std.fmt.allocPrint(arena, "{s}[{d}]", .{ path, i }), item),
+            try checkValue(a.child, arena, errors, &.{ .parent = path, .segment = .{ .index = i } }, item),
         .@"struct" => |s| if (@hasDecl(T, "zg_rules")) {
-            if (value.check()) |message| try errors.append(arena, .{ .field = path, .message = message });
+            if (value.check()) |message|
+                try errors.append(arena, .{ .field = try path.render(arena), .message = message });
         } else if (comptime isJsonMap(T)) {
             var it = value.map.iterator();
-            while (it.next()) |e| try checkValue(MapValue(T), arena, errors, try std.fmt.allocPrint(arena, "{s}.{s}", .{ path, e.key_ptr.* }), e.value_ptr.*);
+            while (it.next()) |e|
+                try checkValue(MapValue(T), arena, errors, &.{ .parent = path, .segment = .{ .key = e.key_ptr.* } }, e.value_ptr.*);
         } else inline for (s.field_names, s.field_types) |name, F| {
-            const sub = if (path.len == 0) name else try std.fmt.allocPrint(arena, "{s}.{s}", .{ path, name });
-            try checkValue(F, arena, errors, sub, @field(value, name));
+            try checkValue(F, arena, errors, &.{ .parent = path, .segment = .{ .field = name } }, @field(value, name));
         },
         else => unreachable, // hasRules is false for every other type
     }
@@ -260,6 +302,26 @@ test "checks rules behind single pointers and in maps" {
         try testing.expectEqualStrings(e.field, got.field);
         try testing.expectEqualStrings(e.message, got.message);
     }
+}
+
+test "error paths stay small: long keys cut, errors capped" {
+    const Doc = struct { labels: std.json.ArrayHashMap([]const String(.{ .min = 1 })) = .{} };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var json: std.ArrayList(u8) = .empty;
+    try json.appendSlice(a, "{\"labels\":{\"");
+    try json.appendNTimes(a, 'k', 10_000);
+    try json.appendSlice(a, "\":[");
+    for (0..1000) |i| try json.appendSlice(a, if (i == 0) "\"\"" else ",\"\"");
+    try json.appendSlice(a, "]}}");
+
+    const r = try parse(Doc, a, json.items);
+    try testing.expectEqual(max_errors, r.invalid.len);
+    const first = r.invalid[0].field;
+    try testing.expectEqual("labels.".len + max_key_len + "...[0]".len, first.len);
+    try testing.expect(std.mem.endsWith(u8, first, "...[0]"));
 }
 
 test "writes back as plain JSON" {
