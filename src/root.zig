@@ -10,6 +10,8 @@ pub const schema = @import("schema.zig");
 pub const server = @import("server.zig");
 
 pub const Context = router.Context;
+pub const State = router.State;
+pub const health = router.health;
 pub const Router = router.Router;
 pub const Server = server.Server;
 pub const Request = http.Request;

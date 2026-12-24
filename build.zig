@@ -26,18 +26,20 @@ pub fn build(b: *std.Build) void {
     }) });
     test_step.dependOn(&b.addRunArtifact(suite).step);
 
-    // Examples: `zig build hello`. The test step builds them too, so they never rot.
-    const hello = b.addExecutable(.{
-        .name = "hello",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("examples/hello/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "zglobe", .module = mod }},
-        }),
-    });
-    b.installArtifact(hello);
-    const run_hello = b.addRunArtifact(hello);
-    b.step("hello", "Run examples/hello").dependOn(&run_hello.step);
-    test_step.dependOn(&hello.step);
+    // Examples: `zig build hello`, `zig build json-api`. The test step builds
+    // them too, so they never rot.
+    for ([_][]const u8{ "hello", "json-api" }) |name| {
+        const exe = b.addExecutable(.{
+            .name = name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(b.fmt("examples/{s}/main.zig", .{name})),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{.{ .name = "zglobe", .module = mod }},
+            }),
+        });
+        b.installArtifact(exe);
+        b.step(name, b.fmt("Run examples/{s}", .{name})).dependOn(&b.addRunArtifact(exe).step);
+        test_step.dependOn(&exe.step);
+    }
 }

@@ -17,6 +17,7 @@ pub const Status = enum(u16) {
     unprocessable_entity = 422,
     internal_server_error = 500,
     not_implemented = 501,
+    insufficient_storage = 507,
 
     pub fn phrase(s: Status) []const u8 {
         return switch (s) {
@@ -33,6 +34,7 @@ pub const Status = enum(u16) {
             .unprocessable_entity => "Unprocessable Entity",
             .internal_server_error => "Internal Server Error",
             .not_implemented => "Not Implemented",
+            .insufficient_storage => "Insufficient Storage",
         };
     }
 };

@@ -27,6 +27,7 @@ fn get(method: http.Method, path: []const u8) !struct { http.Status, []const u8 
     errdefer arena.deinit();
     var ctx: Context = .{
         .arena = arena.allocator(),
+        .io = testing.io,
         .request = .{ .method = method, .path = path, .query = "", .headers = &.{}, .content_length = 0 },
     };
     const res = try App.dispatch(&ctx);
@@ -74,6 +75,7 @@ test "405 lists every method the path allows" {
     defer arena.deinit();
     var ctx: Context = .{
         .arena = arena.allocator(),
+        .io = testing.io,
         .request = .{ .method = .POST, .path = "/items/1", .query = "", .headers = &.{}, .content_length = 0 },
     };
     const res = try Multi.dispatch(&ctx);
@@ -86,4 +88,32 @@ test "redirect is local only" {
     try testing.expectEqualStrings("/posts/1", (try ctx.redirect("/posts/1")).location.?);
     for ([_][]const u8{ "", "https://evil.com", "//evil.com", "/\\evil.com", "/\t/evil.com", "/\n/evil.com", "/ /evil.com" }) |to|
         try testing.expectError(error.UnsafeRedirect, ctx.redirect(to));
+}
+
+test "state comes back typed; a wrong or missing type is an error" {
+    const Store = struct { count: u32 };
+    const Other = struct { count: u32 };
+    var store: Store = .{ .count = 7 };
+    var ctx: Context = .{
+        .arena = testing.allocator,
+        .io = testing.io,
+        .request = undefined,
+        .app_state = .of(&store),
+    };
+    (try ctx.state(Store)).count += 1;
+    try testing.expectEqual(8, store.count);
+    try testing.expectError(error.WrongState, ctx.state(Other));
+    ctx.app_state = null;
+    try testing.expectError(error.NoState, ctx.state(Store));
+}
+
+test "health answers ok as JSON; jsonStatus sets the status" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    var ctx: Context = .{ .arena = arena.allocator(), .io = testing.io, .request = undefined };
+    const res = try zg.health(&ctx);
+    try testing.expectEqual(http.Status.ok, res.status);
+    try testing.expectEqualStrings("application/json", res.content_type);
+    try testing.expectEqualStrings("{\"status\":\"ok\"}", res.body);
+    try testing.expectEqual(http.Status.created, (try ctx.jsonStatus(.created, .{ .id = 1 })).status);
 }

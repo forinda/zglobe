@@ -3,17 +3,55 @@
 const std = @import("std");
 const http = @import("../http.zig");
 
-/// What a handler gets: the request and an arena that dies with it.
+/// App state shared by every request: a store, a pool, config. Set once on
+/// the server with `State.of(&thing)`; handlers get it back with
+/// `ctx.state(T)`, which checks the type instead of trusting a cast.
+pub const State = struct {
+    ptr: *anyopaque,
+    tag: *const u8,
+
+    pub fn of(ptr: anytype) State {
+        const T = @typeInfo(@TypeOf(ptr)).pointer.child;
+        return .{ .ptr = ptr, .tag = tagOf(T) };
+    }
+};
+
+/// One address per type: a variable inside a struct made for `T` alone.
+fn tagOf(comptime T: type) *const u8 {
+    return &struct {
+        const of_type = T;
+        var tag: u8 = 0;
+    }.tag;
+}
+
+/// What a handler gets: the request, an arena that dies with it, the `Io` to
+/// wait on (locks, sleeps), and the app's shared state.
 pub const Context = struct {
     arena: std.mem.Allocator,
     request: http.Request,
+    io: std.Io,
+    app_state: ?State = null,
+
+    /// The app state as a `*T`. `error.WrongState` if the server was given
+    /// something else, `error.NoState` if it was given nothing.
+    pub fn state(ctx: *const Context, comptime T: type) error{ NoState, WrongState }!*T {
+        const s = ctx.app_state orelse return error.NoState;
+        if (s.tag != tagOf(T)) return error.WrongState;
+        return @ptrCast(@alignCast(s.ptr));
+    }
 
     pub fn text(ctx: *Context, comptime fmt: []const u8, args: anytype) !http.Response {
         return .{ .body = try std.fmt.allocPrint(ctx.arena, fmt, args) };
     }
 
     pub fn json(ctx: *Context, value: anytype) !http.Response {
+        return ctx.jsonStatus(.ok, value);
+    }
+
+    /// JSON with a status other than 200: `ctx.jsonStatus(.created, note)`.
+    pub fn jsonStatus(ctx: *Context, status: http.Status, value: anytype) !http.Response {
         return .{
+            .status = status,
             .content_type = "application/json",
             .body = try std.fmt.allocPrint(ctx.arena, "{f}", .{std.json.fmt(value, .{})}),
         };
