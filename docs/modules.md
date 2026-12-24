@@ -74,18 +74,21 @@ pub fn show(ctx: *zg.Context, params: struct { id: u64 }) !zg.Response {
 
 pub const routes = zg.routes(.{
     .{ .get, "/posts/:id", show },
-    zg.group("/admin", .{ .middleware = .{auth.required} }, .{
+    zg.group("/admin", .{ .middleware = &.{auth.Required} }, .{
         .{ .get, "/", admin.dashboard },
     }),
 });
 ```
 
 ```zig
-// middleware: a plain function. Return a response to stop, or `null` to go on.
-pub fn required(ctx: *zg.Context) !?zg.Response {
-    if (ctx.session.user_id == null) return ctx.redirect("/login");
-    return null;
-}
+// middleware: a type with `before`, `after` or both. `before` returns a
+// response to stop, or `null` to go on; `after` can change the response.
+pub const Required = struct {
+    pub fn before(ctx: *zg.Context) !?zg.Response {
+        if (ctx.session.user_id == null) return ctx.redirect("/login");
+        return null;
+    }
+};
 ```
 
 ```zig

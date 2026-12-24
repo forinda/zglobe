@@ -31,6 +31,9 @@ pub const Context = struct {
     request: http.Request,
     io: std.Io,
     app_state: ?State = null,
+    /// Set by the router before middleware runs: the incoming `X-Request-Id`
+    /// if safe, else a random one. Put it in your log lines.
+    request_id: []const u8 = "",
 
     /// The app state as a `*T`. `error.WrongState` if the server was given
     /// something else, `error.NoState` if it was given nothing.
