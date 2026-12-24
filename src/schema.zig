@@ -81,6 +81,9 @@ pub fn Result(comptime T: type) type {
 /// Parse JSON into `T` and check every rule. Strings in the result point
 /// into `arena` or `bytes`. Unknown fields are an error.
 pub fn parse(comptime T: type, arena: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!Result(T) {
+    // std.json parses recursively: refuse deep nesting before it can exhaust the stack.
+    if (try tooDeep(arena, bytes))
+        return .{ .invalid = try arena.dupe(FieldError, &.{.{ .field = "", .message = "is nested too deeply" }}) };
     const value = std.json.parseFromSliceLeaky(T, arena, bytes, .{}) catch |err| {
         const message: []const u8 = switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -106,11 +109,36 @@ pub fn parse(comptime T: type, arena: std.mem.Allocator, bytes: []const u8) erro
 /// paths, and checking stops after `max_errors` errors.
 pub fn validate(comptime T: type, arena: std.mem.Allocator, value: T) error{OutOfMemory}![]const FieldError {
     var errors: std.ArrayList(FieldError) = .empty;
-    try checkValue(T, arena, &errors, &.{ .parent = null, .segment = .root }, value);
+    try checkValue(T, arena, &errors, &.{ .parent = null, .segment = .root }, 0, value);
     return errors.items;
 }
 
 pub const max_errors = 100;
+/// Deepest nesting of JSON objects and arrays, and of values `validate` walks.
+pub const max_depth = 64;
+
+/// Whether `bytes` nests objects or arrays deeper than `max_depth`. Malformed
+/// JSON answers false: the real parse reports it.
+fn tooDeep(arena: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!bool {
+    var scanner = std.json.Scanner.initCompleteInput(arena, bytes);
+    defer scanner.deinit();
+    var depth: usize = 0;
+    while (true) {
+        const token = scanner.next() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return false,
+        };
+        switch (token) {
+            .object_begin, .array_begin => {
+                depth += 1;
+                if (depth > max_depth) return true;
+            },
+            .object_end, .array_end => depth -= 1,
+            .end_of_document => return false,
+            else => {},
+        }
+    }
+}
 pub const max_key_len = 64;
 
 /// One step of a field path, linked to its parent on the stack.
@@ -150,32 +178,49 @@ fn checkValue(
     arena: std.mem.Allocator,
     errors: *std.ArrayList(FieldError),
     path: *const Path,
+    depth: usize,
     value: T,
 ) error{OutOfMemory}!void {
     if (comptime !hasRules(T)) return;
     if (errors.items.len >= max_errors) return;
+    if (depth > max_depth and comptime !@hasDecl(Leaf(T), "zg_rules")) {
+        try errors.append(arena, .{ .field = try path.render(arena), .message = "is nested too deeply" });
+        return;
+    }
+    const d = depth + 1;
     switch (@typeInfo(T)) {
-        .optional => |o| if (value) |v| try checkValue(o.child, arena, errors, path, v),
+        .optional => |o| if (value) |v| try checkValue(o.child, arena, errors, path, depth, v),
         .pointer => |p| switch (p.size) {
-            .one => try checkValue(p.child, arena, errors, path, value.*),
+            .one => try checkValue(p.child, arena, errors, path, depth, value.*),
             .slice => for (value, 0..) |item, i|
-                try checkValue(p.child, arena, errors, &.{ .parent = path, .segment = .{ .index = i } }, item),
+                try checkValue(p.child, arena, errors, &.{ .parent = path, .segment = .{ .index = i } }, d, item),
             else => unreachable, // hasRules refuses these at compile time
         },
         .array => |a| for (value, 0..) |item, i|
-            try checkValue(a.child, arena, errors, &.{ .parent = path, .segment = .{ .index = i } }, item),
+            try checkValue(a.child, arena, errors, &.{ .parent = path, .segment = .{ .index = i } }, d, item),
         .@"struct" => |s| if (@hasDecl(T, "zg_rules")) {
             if (value.check()) |message|
                 try errors.append(arena, .{ .field = try path.render(arena), .message = message });
         } else if (comptime isJsonMap(T)) {
             var it = value.map.iterator();
             while (it.next()) |e|
-                try checkValue(MapValue(T), arena, errors, &.{ .parent = path, .segment = .{ .key = e.key_ptr.* } }, e.value_ptr.*);
+                try checkValue(MapValue(T), arena, errors, &.{ .parent = path, .segment = .{ .key = e.key_ptr.* } }, d, e.value_ptr.*);
         } else inline for (s.field_names, s.field_types) |name, F| {
-            try checkValue(F, arena, errors, &.{ .parent = path, .segment = .{ .field = name } }, @field(value, name));
+            try checkValue(F, arena, errors, &.{ .parent = path, .segment = .{ .field = name } }, d, @field(value, name));
         },
         else => unreachable, // hasRules is false for every other type
     }
+}
+
+/// `T` with optionals and single pointers taken off: what `checkValue` will
+/// actually look at. Rule types are leaves, so the depth limit skips them.
+fn Leaf(comptime T: type) type {
+    return switch (@typeInfo(T)) {
+        .optional => |o| Leaf(o.child),
+        .pointer => |p| if (p.size == .one) Leaf(p.child) else struct {},
+        .@"struct" => T,
+        else => struct {},
+    };
 }
 
 /// Whether a value of `T` can hold a rule anywhere inside it. Fails closed:
@@ -350,6 +395,34 @@ test "recursive types, json.Value and plain fields named map" {
     );
     try testing.expectEqual(1, r.invalid.len);
     try testing.expectEqualStrings("tree.children[1].name", r.invalid[0].field);
+}
+
+test "deep nesting is refused, not a stack overflow" {
+    const Node = struct {
+        name: String(.{ .min = 1 }),
+        children: []const @This() = &.{},
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var json: std.ArrayList(u8) = .empty;
+    for (0..100_000) |_| try json.appendSlice(a, "{\"name\":\"a\",\"children\":[");
+    for (0..100_000) |_| try json.appendSlice(a, "]}");
+    const r = try parse(Node, a, json.items);
+    try testing.expectEqualStrings("is nested too deeply", r.invalid[0].message);
+
+    // validate bounds a value built in code too.
+    var leaf: Node = .{ .name = .{ .value = "x" } };
+    var nodes: [max_depth + 2]Node = undefined;
+    var below: []const Node = (&leaf)[0..1];
+    for (&nodes) |*n| {
+        n.* = .{ .name = .{ .value = "x" }, .children = below };
+        below = n[0..1];
+    }
+    const errors = try validate(Node, a, below[0]);
+    try testing.expectEqual(1, errors.len);
+    try testing.expectEqualStrings("is nested too deeply", errors[0].message);
 }
 
 test "writes back as plain JSON" {
